@@ -60,15 +60,23 @@ class ZoneEditorActivity : Activity() {
         if (Platform.phone) { setContentView(phoneLayout()); updateInfo(); return }
         val buttons = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
+            isBaselineAligned = false     // иначе кнопки сдвигаются по строке текста
             setPadding(0, Ui.dp(context, 8), 0, 0)
             addView(roomBtn); addView(gap()); addView(layerBtn); addView(gap()); addView(brushBtn); addView(gap())
             addView(Ui.button(context, "Очистить") { grid.current().clear(); grid.invalidate(); updateInfo() }); addView(gap())
             addView(Ui.button(context, "Сохранить") { save() }); addView(gap())
-            addView(Ui.button(context, "↻ Повернуть камеру") { turnCamera() }); addView(gap())
-            addView(Ui.button(context, "📱 С телефона") {
+            // значки вместо надписей — чтобы весь ряд влез в ширину экрана
+            addView(iconButton(DpadIcon(), "Повернуть камеру") { turnCamera() }); addView(gap())
+            addView(iconButton(QrIcon(), "Отметить зоны с телефона") {
                 phoneOpened = BabymonApp.of(context).config    // что было сохранено до телефона
                 startActivity(android.content.Intent(context, ZonePhoneActivity::class.java))
             })
+            // надпись не переносится: длинная обрезается «…», а ряд не растёт в высоту и не отнимает место у кадра
+            // комната забирает остаток ширины (её название бывает длинным), остальные — по своему размеру
+            for (i in 0 until childCount) (getChildAt(i) as? android.widget.Button)?.let { b ->
+                b.maxLines = 1; b.ellipsize = android.text.TextUtils.TruncateAt.END
+                b.layoutParams = if (b === roomBtn) LinearLayout.LayoutParams(0, -2, 1f) else LinearLayout.LayoutParams(-2, -2)
+            }
         }
         val col = Ui.screen(this).apply {
             setPadding(Ui.dp(context, 24), Ui.dp(context, 12), Ui.dp(context, 24), Ui.dp(context, 12))
@@ -87,6 +95,10 @@ class ZoneEditorActivity : Activity() {
     }
 
     private var phoneOpened: app.babymon.tv.core.Config? = null
+
+    /** Кнопка-значок: фокус и нажатие как у обычной, значок рисуется поверх. */
+    private fun iconButton(icon: android.graphics.drawable.Drawable, what: String, onClick: () -> Unit) =
+        Ui.button(this, "", onClick).apply { foreground = icon; contentDescription = what; minWidth = Ui.dp(context, 72) }
 
     /** Телефон (горизонтально): кадр с сеткой слева на всю высоту, кнопки — столбцом справа. */
     private fun phoneLayout(): View {
