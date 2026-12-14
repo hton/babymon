@@ -1,0 +1,423 @@
+package app.babymon.desktop
+
+import app.babymon.tv.core.CamView
+import app.babymon.tv.core.CameraWatch
+import app.babymon.tv.core.Config
+import app.babymon.tv.core.CryDetector
+import app.babymon.tv.core.Logger
+import app.babymon.tv.core.Mode
+import app.babymon.tv.core.Monitor
+import app.babymon.tv.core.PtzController
+import app.babymon.tv.core.RoomRecognizer
+import app.babymon.tv.core.ViewAlign
+import app.babymon.tv.core.monoMs
+import java.awt.image.BufferedImage
+import java.io.File
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.Executors
+import java.util.concurrent.ScheduledExecutorService
+import java.util.concurrent.ThreadFactory
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
+
+/**
+ * Наблюдение (как MonitorService на Android): камера → анализ движения и нейросеть → уведомления;
+ * плач по звуку; поворотная камера; связь с камерой. Работает, пока запущено приложение (окно можно закрыть).
+ */
+class Engine(private val app: AppState) : Monitor.Listener, PtzController.Host {
+
+    /** Куда показывать уведомления: окна приложения (главное, окно поверх всех) и уведомления macOS. */
+    interface Ui {
+        /** Тревога: малыш проснулся / в опасной зоне / плачет. */
+        fun alert(title: String, text: String)
+        /** Служебное сообщение (камера пропала, комната, поворот). urgent — как тревога. */
+        fun info(text: String, urgent: Boolean)
+    }
+
+    class Status {
+        @Volatile var stream = "запуск…"
+        @Volatile var connected = false
+        @Volatile var fps = 0f
+        @Volatile var decodeFps = 0f
+        @Volatile var yoloMs = 0L
+        @Volatile var lastAlertAt = 0L
+        @Volatile var lastAlertReason = ""
+        @Volatile var lastInfo = ""
+        @Volatile var statsLine = ""
+        @Volatile var roomNotice = ""
+        @Volatile var newPlaceId = 0
+        @Volatile var cameraNotice = ""
+        @Volatile var sound = ""
+    }
+
+    @Volatile var ui: Ui? = null
+    val status = Status()
+    /** «Главный поток» наблюдения: таймеры и изменения настроек по событиям. */
+    val main: ScheduledExecutorService = Executors.newSingleThreadScheduledExecutor(named("engine"))
+    val ptz = PtzController(this, named("ptz"))
+    private val analysis = Executors.newSingleThreadExecutor(named("analysis"))
+    private val yoloExec = Executors.newSingleThreadExecutor(named("yolo"))
+    private val busy = AtomicBoolean(false)
+    private val yoloBusy = AtomicBoolean(false)
+
+    @Volatile var monitor: Monitor? = null; private set
+    @Volatile var cfg: Config = Config(); private set
+    @Volatile var camera: CameraSource? = null; private set
+    private var yolo: YoloDetector? = null
+    private val camWatch = CameraWatch(onEvent = ::onCameraEvent)
+    val listener = Listener()
+
+    // ---------------- звук ----------------
+    @Volatile private var cry: CryDetector? = null
+    @Volatile private var cryRate = 0
+    @Volatile private var lastAudioAt = 0L
+    private var micOffNotified = false
+    private var micLiveTicks = 0
+    private var pipelineAt = 0L
+
+    var listening: Boolean
+        get() = listener.enabled
+        set(v) { listener.enabled = v }
+
+    private fun onAudio(pcm: ShortArray, n: Int, rate: Int, channels: Int) {
+        lastAudioAt = monoMs()
+        val mono = if (channels == 1) pcm else ShortArray(n / channels) { i ->
+            var v = 0; for (c in 0 until channels) v += pcm[i * channels + c]; (v / channels).toShort()
+        }
+        val frames = n / channels
+        if (!cfg.cryDetect) cry = null
+        else if (cry == null || cryRate != rate) {
+            cry = CryDetector(rate, onCry = ::onCry); cryRate = rate
+            Logger.i(TAG, "звук с камеры: $rate Гц, каналов $channels")
+        }
+        cry?.process(mono, frames)
+        listener.feed(pcm, n, rate, channels)
+    }
+
+    private fun soundStatus(): String {
+        val now = monoMs()
+        if (!status.connected) return ""
+        if (now - lastAudioAt > 10_000) return if (now - pipelineAt > 15_000) "нет звука с камеры — включите микрофон в приложении Tapo" else "…"
+        val c = cry
+        if (c != null && c.micOff) return "микрофон камеры выключен — включите его в приложении Tapo"
+        if (c != null && c.flatSeconds > 0) return "тихо"
+        val what = when {
+            c == null -> "есть"
+            c.crySeconds >= 1.0 -> "плач?"
+            c.levelDb > c.floorDb + CryDetector.LOUD_DB -> "шум"
+            else -> "тихо"
+        }
+        val level = c?.let { " (${"%.0f".format(it.levelDb)} дБ)" } ?: ""
+        val amp = if (listener.enabled) " · усиление ×${"%.0f".format(listener.gain)}" else ""
+        return what + level + amp
+    }
+
+    private fun onCry(seconds: Double) {
+        val time = clock()
+        if (!cfg.monitorOn) return
+        if (System.currentTimeMillis() - status.lastAlertAt < 60_000) { Logger.i(TAG, "плач (${seconds.toInt()} с) — уже уведомили по движению"); return }
+        if (cfg.cryIgnoreIfAdult && monitor?.adultSeenWithin(monoMs() / 1000.0) == true) {
+            Logger.i(TAG, "плач (${seconds.toInt()} с) — рядом взрослый, не уведомляю"); return
+        }
+        status.lastAlertAt = System.currentTimeMillis()
+        status.lastAlertReason = "плач"
+        Logger.i(TAG, "УВЕДОМЛЕНИЕ: плач по звуку (${"%.1f".format(seconds)} с за 10 с)")
+        ui?.alert("Малыш плачет?", "слышен плач, $time")
+    }
+
+    private var framesWindow = 0
+    private var framesInPrev = 0
+    private var windowStart = monoMs()
+
+    fun start() {
+        camWatch.start(monoMs())
+        main.execute { startPipeline() }
+        main.scheduleWithFixedDelay({ guard { statsTick() } }, 10, 10, TimeUnit.SECONDS)
+        main.scheduleWithFixedDelay({ guard { cameraTick() } }, 2, 2, TimeUnit.SECONDS)
+        main.scheduleWithFixedDelay({ guard { ptz.tick() } }, 5_000, PtzController.POLL_MS, TimeUnit.MILLISECONDS)
+    }
+
+    fun shutdown() {
+        ptz.shutdown()
+        stopPipeline()
+        main.shutdownNow()
+        val y = yolo; yolo = null
+        yoloExec.execute { runCatching { y?.close() } }
+        yoloExec.shutdown(); analysis.shutdown()
+    }
+
+    // ---------------- конвейер ----------------
+    @Synchronized
+    fun startPipeline() {
+        cfg = app.config
+        val prev = monitor?.rooms
+        val mon = Monitor(cfg.effective(), this)
+        if (prev != null) mon.rooms.seedView(prev.lastQuiet, prev.lastQuietTs)
+        mon.rooms.rooms = app.rooms().associate { it.name to it.fingerprints.toMutableList() }.toMutableMap()
+        mon.rooms.autoSwitch = cfg.autoRoom
+        if (cfg.autoRoom && !app.skipRoomCheckOnce) mon.rooms.checkOnStart(monoMs() / 1000.0)
+        app.skipRoomCheckOnce = false
+        mon.paused = !cfg.monitorOn
+        monitor = mon
+        ptz.onConfig(cfg)
+        if (cfg.detectorEnabled && yolo == null) {
+            yolo = runCatching { YoloDetector() }.onFailure { Logger.e(TAG, "YOLO не загрузилась", it) }.getOrNull()
+        }
+        if (cfg.cameraUser.isEmpty() || cfg.cameraHost.isEmpty()) {
+            status.stream = "камера не настроена — откройте «Настройки»"
+            status.connected = false
+            return
+        }
+        // камера та же — не переподключаемся (у Tapo мало трансляций, и переподключение заметно на экране)
+        val url = cfg.rtspUrl(cfg.viewStream)
+        val cam = camera
+        if (cam != null && camUrl == url) { cam.analysisIntervalMs = (1000 / cfg.analysisFps).toLong(); return }
+        cam?.stop()
+        pipelineAt = monoMs()
+        camUrl = url
+        camera = CameraSource(url, cfg.cameraHost, cfg.cameraPort, ::onFrame, ::onAudio) { s, connected ->
+            status.stream = s; status.connected = connected
+        }.also { it.analysisIntervalMs = (1000 / cfg.analysisFps).toLong(); it.start() }
+    }
+    private var camUrl: String? = null
+
+    fun setMonitoring(on: Boolean) {
+        cfg = cfg.copy(monitorOn = on)
+        monitor?.let { it.paused = !on; it.tracker.reset() }
+    }
+
+    @Synchronized
+    fun stopPipeline() {
+        camera?.stop(); camera = null; camUrl = null
+        cry = null
+        monitor = null
+    }
+
+    /** Настройки поменялись: анализ — заново с ними; камера переподключается, только если поменялся её адрес. */
+    fun restartPipeline() { main.execute { guard { startPipeline() } } }
+
+    /** Кадр 640×360 RGBA. Анализ — в своём потоке; занят прошлым кадром — кадр пропускаем. */
+    private fun onFrame(rgba: ByteArray, w: Int, h: Int) {
+        val mon = monitor ?: return
+        if (!busy.compareAndSet(false, true)) return
+        analysis.execute {
+            try {
+                val nowMs = monoMs()
+                val ts = nowMs / 1000.0
+                if (status.connected) camWatch.onFrame(nowMs)?.let { gap ->
+                    Logger.i(TAG, "кадров не было ${gap / 1000} с — фон и комната заново"); mon.onStreamGap(ts); ptz.onStreamGap()
+                }
+                if (ptz.busy) { ptz.onFrame(rgba, w, h); return@execute }
+                val gw = cfg.procWidth; val gh = gw * h / w
+                val gray = toGray(rgba, w, h, gw, gh)
+                mon.process(ts, gray, gw, gh, rgba, w, h, keepSnapshot = true)
+                framesWindow++
+                val y = yolo
+                if (y != null && mon.wantDetection(ts) && yoloBusy.compareAndSet(false, true)) {
+                    mon.markDetectionStarted(ts)
+                    yoloExec.execute {
+                        try {
+                            val dets = y.detect(rgba, w, h, cfg.detectConf)
+                            status.yoloMs = y.lastMs
+                            mon.onDetections(ts, dets, w, h, gw, gh)
+                        } catch (t: Throwable) { Logger.e(TAG, "YOLO", t) } finally { yoloBusy.set(false) }
+                    }
+                }
+            } catch (t: Throwable) {
+                Logger.e(TAG, "анализ кадра", t)
+            } finally { busy.set(false) }
+        }
+    }
+
+    private fun statsTick() {
+        val now = monoMs()
+        status.fps = framesWindow * 1000f / maxOf(1, now - windowStart)
+        val inNow = camera?.framesIn ?: 0
+        status.decodeFps = (inNow - framesInPrev).coerceAtLeast(0) * 1000f / maxOf(1, now - windowStart)
+        framesInPrev = inNow
+        framesWindow = 0; windowStart = now
+        monitor?.let { m ->
+            synchronized(m.stats) {
+                val s = m.stats
+                if (s.frames > 0) status.statsLine = "движение малыша ${100 * s.babyFrames / s.frames}% кадров, " +
+                    "взрослых/кошек ${100 * s.exclFrames / s.frames}%; YOLO ${s.detections}× " +
+                    "(взрослый ${s.adultSeen}, животное ${s.animalSeen}), ${status.yoloMs} мс"
+                Logger.i(TAG, "%.1f к/с (видео %.0f к/с) | %s | активность %.1f/%.0f с".format(status.fps, status.decodeFps, status.statsLine,
+                    m.tracker.activeSeconds, cfg.activeSec))
+                s.reset()
+            }
+        }
+    }
+
+    private fun cameraTick() {
+        if (cfg.cameraUser.isNotEmpty() && cfg.cameraHost.isNotEmpty()) camWatch.tick(monoMs())
+        status.sound = soundStatus()
+        val micOff = cry?.micOff == true
+        if (micOff && !micOffNotified && cfg.cryDetect) {
+            micOffNotified = true
+            notifyUser("🔇 Микрофон камеры выключен — плач не распознаётся и «Слушать» молчит. " +
+                "Включите его: приложение Tapo → камера → ⚙️ Настройки → «Микрофон».")
+        }
+        val live = !micOff && cry != null && (cry?.levelDb ?: -200.0) > -100
+        micLiveTicks = if (live) micLiveTicks + 1 else 0
+        if (micLiveTicks >= 30) micOffNotified = false
+    }
+
+    private fun onCameraEvent(e: CameraWatch.Event) {
+        val clockAt = { elapsed: Long -> SimpleDateFormat("HH:mm", Locale.getDefault()).format(Date(System.currentTimeMillis() - (monoMs() - elapsed))) }
+        when (e) {
+            is CameraWatch.Event.Offline -> {
+                val mins = (monoMs() - e.since) / 60_000
+                val text = if (!e.reminder) "⚠️ Камера недоступна с ${clockAt(e.since)}. Наблюдение приостановлено — жду, когда она снова появится в сети."
+                    else "⚠️ Камера всё ещё недоступна ($mins мин, с ${clockAt(e.since)}). Наблюдение не ведётся."
+                status.cameraNotice = "⚠ Камера недоступна с ${clockAt(e.since)} — жду связи"
+                if (cfg.monitorOn) notifyUser(text, urgent = true)
+            }
+            is CameraWatch.Event.Back -> {
+                status.cameraNotice = ""
+                if (cfg.monitorOn) notifyUser("✅ Камера снова на связи (не было ${formatDuration(e.downMs)}). Наблюдение продолжается.")
+            }
+            is CameraWatch.Event.Gap -> Unit
+        }
+    }
+
+    private fun formatDuration(ms: Long): String {
+        val m = ms / 60_000
+        return if (m < 1) "${ms / 1000} с" else if (m < 60) "$m мин" else "${m / 60} ч ${m % 60} мин"
+    }
+
+    // ---------------- поворотная камера ----------------
+    override fun cfg(): Config = cfg
+    override fun target(): CamView? = app.rooms().firstOrNull { it.name == cfg.roomName }?.views?.get(cfg.mode.name)
+    override fun setFastFrames(fast: Boolean) { camera?.analysisIntervalMs = if (fast) 100L else (1000 / cfg.analysisFps).toLong() }
+    override fun info(msg: String) { Logger.i(PtzController.TAG, msg); status.lastInfo = msg }
+    override fun runOnMain(delayMs: Long, r: () -> Unit) { runCatching { main.schedule({ guard(r) }, delayMs, TimeUnit.MILLISECONDS) } }
+
+    override fun currentThumb(): Pair<ByteArray, Boolean>? = monitor?.lastSnapshot?.let { ViewAlign.thumb(it.rgba, it.w, it.h) to ViewAlign.colorful(it.rgba) }
+
+    override fun roomMatches(): Boolean {
+        val r = monitor?.rooms ?: return false
+        val v = r.freshView(monoMs() / 1000.0, 30.0) ?: return false
+        return r.score(cfg.roomName, v) >= RoomRecognizer.STAY
+    }
+
+    override fun learnRef(colorful: Boolean, thumb: ByteArray) {
+        val room = cfg.roomName; val mode = cfg.mode.name
+        main.execute {
+            val v = app.rooms().firstOrNull { it.name == room }?.views?.get(mode) ?: return@execute
+            if (v.ref(colorful) == null) {
+                app.updateCamView(room, mode, v.withRef(colorful, thumb), force = true)
+                Logger.i(PtzController.TAG, "запомнил ${if (colorful) "дневной" else "ночной"} вид положения «$mode»")
+            }
+        }
+    }
+
+    override fun onAligned(found: CamView?, moved: Boolean, searched: Boolean) {
+        val room = cfg.roomName; val mode = cfg.mode
+        if (moved) analysis.execute { monitor?.onStreamGap(monoMs() / 1000.0) }
+        if (found != null) {
+            val done = CountDownLatch(1)
+            main.execute { try { app.updateCamView(room, mode.name, found) } finally { done.countDown() } }
+            done.await(3, TimeUnit.SECONDS)
+        }
+        when {
+            searched && found != null -> notifyUser("📷 Камеру сдвигали — нашёл вид комнаты «$room» и повернул камеру обратно.")
+            searched -> notifyUser("📷 Не нашёл вид комнаты «$room» обзором по кругу — камеру перенесли? " +
+                "Поверните её и сохраните зоны заново (кнопка «Зоны»).")
+            moved -> info("📷 Камера повёрнута в положение режима «${mode.title}»")
+        }
+    }
+
+    // ---------------- события ----------------
+    override fun onAlert(event: Monitor.AlertEvent) {
+        val time = clock()
+        status.lastAlertAt = System.currentTimeMillis()
+        status.lastAlertReason = event.reason
+        Logger.i(TAG, "УВЕДОМЛЕНИЕ: ${event.reason} (${"%.0f".format(event.activeSec)} с)")
+        val safe = cfg.mode == Mode.SAFE
+        val title = if (safe) "Малыш в опасной зоне!" else "Малыш проснулся?"
+        event.frame?.let { f -> runCatching { saveAlertFrame(Annotator.jpeg(Annotator.image(f, monitor?.cfg ?: cfg, event.activeSec))) } }
+        ui?.alert(title, "${event.reason}, $time")
+    }
+
+    /** Кадр уведомления с разметкой — последние 30 (разбирать ложные тревоги). */
+    private fun saveAlertFrame(jpeg: ByteArray) {
+        val dir = AppDir.alerts
+        File(dir, SimpleDateFormat("yyyyMMdd-HHmmss", Locale.US).format(Date()) + ".jpg").writeBytes(jpeg)
+        dir.listFiles()?.sortedBy { it.name }?.dropLast(30)?.forEach { it.delete() }
+    }
+
+    override fun onRoom(event: RoomRecognizer.Event) {
+        when (event) {
+            is RoomRecognizer.Event.Learn -> { app.addFingerprint(event.room, event.fp); Logger.i(TAG, "комната «${event.room}»: запомнен ещё один вид") }
+            is RoomRecognizer.Event.Switch -> {
+                Logger.i(TAG, "камера в комнате «${event.room}» (сходство ${"%.2f".format(event.score)})")
+                status.roomNotice = ""
+                notifyUser("📷 Камера в комнате «${event.room}» — её зоны подставлены автоматически.")
+                main.execute { app.switchRoom(event.room, manual = false) }
+            }
+            is RoomRecognizer.Event.NewPlace -> {
+                if (cfg.ptzAuto && target()?.let { it.thumb ?: it.night } != null && ptz.available == true && !ptz.searchedRecently()) {
+                    ptz.onViewShifted(); return
+                }
+                status.roomNotice = "📷 Камера в незнакомом месте — выберите комнату (кнопка «Комната»)"
+                status.newPlaceId++
+                notifyUser("📷 Камера в незнакомом месте. Выберите, где она сейчас: кнопка «Комната» — " +
+                    "существующая комната или «Новая комната». Пока действуют зоны «${cfg.roomName}».")
+            }
+            is RoomRecognizer.Event.Shifted -> {
+                if (cfg.ptzAuto && target()?.let { it.thumb ?: it.night } != null && ptz.available == true) { ptz.onViewShifted(); return }
+                status.roomNotice = "📷 Камеру сдвинули? Проверьте зоны комнаты «${event.room}»"
+                notifyUser("📷 Похоже, камеру сдвинули в комнате «${event.room}». Проверьте зоны: кнопка «Зоны».")
+            }
+        }
+    }
+
+    private fun notifyUser(text: String, urgent: Boolean = false) {
+        status.lastInfo = text
+        Logger.i(TAG, text)
+        ui?.info(text, urgent)
+    }
+
+    override fun onSuppressed(reason: String) { Logger.i(TAG, "уведомление подавлено: $reason"); status.lastInfo = "подавлено: $reason" }
+    override fun onInfo(msg: String) { Logger.i(TAG, msg); status.lastInfo = msg }
+
+    /** Последний кадр анализа (640×360) — с разметкой или без. */
+    fun snapshotImage(annotate: Boolean, cfgOverride: Config? = null): BufferedImage? {
+        val m = monitor ?: return null
+        val s = m.lastSnapshot ?: return null
+        return Annotator.image(s, cfgOverride ?: m.cfg, m.tracker.activeSeconds, annotate)
+    }
+
+    private fun clock() = SimpleDateFormat("HH:mm:ss", Locale.getDefault()).format(Date())
+
+    private fun guard(r: () -> Unit) { try { r() } catch (t: Throwable) { Logger.e(TAG, "ошибка", t) } }
+
+    companion object {
+        private const val TAG = "Babymon"
+
+        fun named(name: String) = ThreadFactory { r -> Thread(r, name).apply { isDaemon = true; priority = Thread.NORM_PRIORITY - 1 } }
+
+        fun toGray(rgba: ByteArray, w: Int, h: Int, gw: Int, gh: Int): ByteArray {
+            val out = ByteArray(gw * gh)
+            val sx = w / gw; val sy = h / gh
+            val n = sx * sy
+            for (y in 0 until gh) for (x in 0 until gw) {
+                var s = 0
+                for (dy in 0 until sy) {
+                    var i = ((y * sy + dy) * w + x * sx) * 4
+                    for (dx in 0 until sx) {
+                        val r = rgba[i].toInt() and 0xff; val g = rgba[i + 1].toInt() and 0xff; val b = rgba[i + 2].toInt() and 0xff
+                        s += (r * 77 + g * 150 + b * 29) shr 8
+                        i += 4
+                    }
+                }
+                out[y * gw + x] = (s / n).toByte()
+            }
+            return out
+        }
+    }
+}

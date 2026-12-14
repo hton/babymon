@@ -1,0 +1,385 @@
+package app.babymon.tv.core
+
+import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicReference
+import kotlin.math.abs
+
+/**
+ * Поворотная камера: у каждой комнаты и режима своё положение (сохраняется вместе с зонами, с эталонным видом).
+ * Камеру возвращаем в него: при смене режима/комнаты, после перезагрузки камеры, когда её повернули в Tapo
+ * и оставили (2 мин без движения). Встала, а вид не тот (камеру переставили) — быстрый обзор по кругу:
+ * сравниваем кадры с эталоном на ходу, на совпадении останавливаемся и доворачиваем по сдвигу картинки.
+ * На время поворота анализ на паузе, кадры берём чаще (сравнение лёгкое, без нейросети).
+ */
+class PtzController(private val host: Host, threads: java.util.concurrent.ThreadFactory = java.util.concurrent.Executors.defaultThreadFactory()) {
+    interface Host {
+        fun cfg(): Config
+        fun target(): CamView?
+        fun onAligned(found: CamView?, moved: Boolean, searched: Boolean)
+        fun setFastFrames(fast: Boolean)
+        fun info(msg: String)
+        fun roomMatches(): Boolean
+        fun learnRef(colorful: Boolean, thumb: ByteArray)
+        /** Уменьшенный вид с камеры сейчас и цветной ли он (день) — для эталона. */
+        fun currentThumb(): Pair<ByteArray, Boolean>?
+        /** Выполнить в главном потоке приложения (через delayMs). */
+        fun runOnMain(delayMs: Long = 0, r: () -> Unit)
+    }
+
+    private val exec = Executors.newSingleThreadExecutor(threads)
+    @Volatile var available: Boolean? = null; private set
+    /** Последнее известное положение. */
+    @Volatile var pos: Pair<Float, Float>? = null; private set
+    /** Камера поворачивается по нашей команде — анализ на паузе. */
+    @Volatile var busy = false; private set
+    /** Последний кадр во время поворота: когда пришёл, уменьшенный вид, цветной ли (день) или ИК (ночь). */
+    private val frame = AtomicReference<Triple<Long, ByteArray, Boolean>?>(null)
+
+    private var lastSeen: Pair<Float, Float>? = null
+    private var lastChangeAt = 0L
+    private var lastSearchAt = -1_000_000L
+    private var lastKey: String? = null
+    /** Пока открыт редактор зон (камеру настраивают стрелками) — не возвращаем. */
+    @Volatile var holdUntil = 0L
+
+    fun hold(on: Boolean) { holdUntil = if (on) Long.MAX_VALUE else monoMs() }
+
+    private fun onvif(c: Config) = Onvif(c.cameraHost, c.cameraUser, c.cameraPass)
+
+    /** Кадр с камеры (только пока busy): уменьшенный вид для сравнения. */
+    fun onFrame(rgba: ByteArray, w: Int, h: Int) {
+        frame.set(Triple(monoMs(), ViewAlign.thumb(rgba, w, h), ViewAlign.colorful(rgba)))
+    }
+
+    /** Опрос положения (раз в 20 с из службы). */
+    fun tick() = exec.execute {
+        val c = host.cfg()
+        if (c.cameraUser.isEmpty()) return@execute
+        val p = read(c) ?: return@execute
+        val now = monoMs()
+        if (lastSeen == null || !ViewAlign.near(p.first, lastSeen!!.first, 0.003f) || !ViewAlign.near(p.second, lastSeen!!.second, 0.003f)) {
+            lastSeen = p; lastChangeAt = now; return@execute       // камера ещё поворачивается — дождёмся остановки
+        }
+        val t = host.target() ?: return@execute
+        if (atTarget(p, t)) { maybeLearn(t, now); return@execute }
+        if (!c.ptzAuto || now < holdUntil) return@execute
+        // остановку замечаем с опозданием до одного опроса — его и вычитаем
+        if (now - lastChangeAt < (c.ptzReturnSec * 1000).toLong() - 2 * POLL_MS) return@execute
+        align(c, t, "камеру повернули")
+    }
+
+    /** Режим или комната сменились (или запуск): сразу в положение. Не поменялись — не трогаем. */
+    fun onConfig(c: Config) {
+        val key = c.roomName + "/" + c.mode.name
+        if (key == lastKey) return
+        lastKey = key
+        // и когда камера уже по координатам на месте — сверяем вид (основание могли переставить)
+        request("режим «${c.mode.title}», комната «${c.roomName}»", search = true)
+    }
+
+    /** Поток с камеры прервался (перезагрузка камеры — после неё положение может быть другим). */
+    fun onStreamGap() = host.runOnMain(8_000) { request("после перерыва связи с камерой") }
+
+    /** Вид не совпадает с комнатой, хотя положение то же — камеру переставили: ищем. */
+    fun onViewShifted() = request("вид не совпадает с комнатой", search = true)
+
+    /** Обзор уже был недавно (не нашёл) — пусть человек решает, где камера. */
+    fun searchedRecently() = monoMs() - lastSearchAt < 10 * 60_000L
+
+    /** Поискать положение сейчас (кнопка). */
+    fun alignNow(done: ((String) -> Unit)? = null) = exec.execute {
+        val c = host.cfg(); val t = host.target()
+        val r = when {
+            c.cameraUser.isEmpty() -> "камера не настроена"
+            t == null -> "для режима «${c.mode.title}» положение ещё не сохранено: поверните камеру и сохраните зоны"
+            read(c) == null -> "камера не отвечает на команды поворота"
+            else -> { lastSearchAt = -1_000_000L; align(c, t, "по кнопке", force = true) }
+        }
+        done?.let { host.runOnMain { it(r) } }
+    }
+
+    private fun request(why: String, search: Boolean = false) = exec.execute {
+        val c = host.cfg()
+        if (!c.ptzAuto || c.cameraUser.isEmpty()) return@execute
+        val t = host.target() ?: return@execute
+        val p = read(c) ?: return@execute
+        if (atTarget(p, t) && !search) return@execute
+        align(c, t, why, force = search)
+    }
+
+    /** Поворот на шаг (кнопки в редакторе зон). dx>0 — вправо, dy>0 — вверх. */
+    fun nudge(dx: Float, dy: Float, done: () -> Unit) = exec.execute {
+        val c = host.cfg()
+        runCatching {
+            val o = onvif(c)
+            val p = o.position() ?: return@runCatching
+            // + по ONVIF у Tapo — картинка уезжает вправо, то есть камера смотрит левее
+            pos = p
+            // подъезд с одной стороны (как при возврате) — тогда сохранённый вид и возврат совпадут точно
+            approach(o, (p.first - dx).coerceIn(-1f, 1f), (p.second + dy).coerceIn(-1f, 1f))
+        }.onFailure { Logger.w(TAG, "поворот: ${it.message}") }
+        host.runOnMain { done() }
+    }
+
+    /**
+     * Эталона для нынешнего света нет (зоны сохраняли днём, а сейчас ночь — или наоборот): камера стоит на месте
+     * ≥ 15 с и комната узнаётся по картинке — запоминаем этот вид.
+     */
+    private fun maybeLearn(t: CamView, now: Long) {
+        if (now - lastChangeAt < 15_000 || now < holdUntil) return
+        val (thumb, colorful) = host.currentThumb() ?: return
+        if (t.ref(colorful) != null || !host.roomMatches()) return
+        host.learnRef(colorful, thumb)
+    }
+
+    private fun read(c: Config): Pair<Float, Float>? {
+        val p = runCatching { onvif(c).position() }.onFailure { Logger.w(TAG, "положение: ${it.message}") }.getOrNull()
+        available = p != null
+        if (p != null) pos = p
+        return p
+    }
+
+    private fun atTarget(p: Pair<Float, Float>, t: CamView) = ViewAlign.near(p.first, t.x, 0.01f) && ViewAlign.near(p.second, t.y, 0.01f)
+
+    /** Повернуть в положение t, проверить вид, при необходимости найти. Возвращает итог для человека. */
+    private fun align(c: Config, t: CamView, why: String, force: Boolean = false): String {
+        val o = onvif(c)
+        val start = read(c) ?: return "камера не отвечает"
+        Logger.i(TAG, "поворот камеры в положение (${t.x}, ${t.y}): $why")
+        busy = true; host.setFastFrames(true)
+        val t0 = monoMs()
+        // свежий кадр до поворота: по нему узнаем, когда видео покажет поворот
+        while (monoMs() - t0 < 3000 && (frame.get()?.first ?: 0L) < t0) Thread.sleep(50)
+        if ((frame.get()?.first ?: 0L) < t0) frame.set(null)
+        try {
+            var moved = !atTarget(start, t)
+            if (moved) goTo(o, t.x, t.y) else { before = null; bigMove = false; cmdAt = monoMs() }
+            // эталон для нынешнего света; его нет — встаём по координатам (вид запомним, когда комната узнается)
+            val colorful = frame.get()?.third ?: true
+            val ref = t.ref(colorful)
+            if (ref == null) { finish(null, moved, false); return "камера повёрнута (эталона для ${if (colorful) "дня" else "ночи"} пока нет)" }
+            refine(o, ref, t.x, t.y, t)?.let {
+                // без обзора сохранённое положение только подправляем (мелкая неточность возврата), не переносим
+                val keep = abs(it.x - t.x) <= 0.03f && abs(it.y - t.y) <= 0.06f
+                finish(if (keep) it else null, true, false); return "камера в положении режима (${sec(t0)})"
+            }
+            // вид не тот: обзор (не чаще раза в 10 мин, если не по кнопке)
+            if (!force && monoMs() - lastSearchAt < 10 * 60_000L) {
+                finish(null, moved, false); return "вид не совпадает с сохранённым"
+            }
+            lastSearchAt = monoMs()
+            val found = search(o, ref, t.y, t)
+            if (found != null) { finish(found, true, true); return "нашёл вид комнаты за ${sec(t0)} и повернул камеру" }
+            o.moveTo(start.first, start.second); waitStill(o, start.first, start.second)
+            moved = true
+            finish(null, moved, true)
+            return "вид комнаты не найден (обзор ${sec(t0)}) — камеру перенесли?"
+        } catch (e: Unreliable) {
+            Logger.w(TAG, "поворот: ${e.message}")
+            runCatching { approach(o, t.x, t.y) }     // сверке не верим — встаём точно по координатам
+            finish(null, true, false)
+            return "видео с камеры запаздывает — положение не уточнено"
+        } catch (e: Exception) {
+            Logger.w(TAG, "поворот: ${e.message}")
+            finish(null, false, false)
+            return "камера не отвечает на команды поворота"
+        }
+    }
+
+    private fun finish(found: CamView?, moved: Boolean, searched: Boolean) {
+        busy = false; host.setFastFrames(false)
+        host.onAligned(found, moved, searched)
+    }
+
+    private fun sec(t0: Long) = "${(monoMs() - t0 + 500) / 1000} с"
+
+    /** Видео не показывает поворот / поправки не сходятся: доверять сверке нельзя (без обзора). */
+    private class Unreliable(msg: String) : Exception(msg)
+
+    /** Кадр до последней команды и когда она дана — чтобы узнать, что видео уже показывает новое положение. */
+    private var before: ByteArray? = null
+    private var cmdAt = 0L
+    private var bigMove = false
+
+    private fun goTo(o: Onvif, x: Float, y: Float) {
+        val p = pos
+        // перед поворотом картинка должна стоять — тогда её изменение точно наш поворот, а не старое движение в видео
+        before = videoStill(monoMs() - 500, 6000)?.second; cmdAt = monoMs()
+        bigMove = p == null || abs(p.first - x) >= 0.03f || abs(p.second - y) >= 0.08f
+        approach(o, x, y)
+    }
+
+    /**
+     * У механики люфт ≈ 0,016 (≈ 3°): при смене направления первые градусы картинка не двигается. Поэтому к цели
+     * всегда подъезжаем с одной стороны (снизу по обеим осям): если цель «ниже» — сначала проезжаем за неё.
+     */
+    private fun approach(o: Onvif, x: Float, y: Float) {
+        val p = pos
+        if (p != null && (x < p.first - 0.002f || y < p.second - 0.002f)) {
+            val bx = minOf(x, p.first) - BACKLASH; val by = minOf(y, p.second) - BACKLASH
+            o.moveTo(bx, by); waitStill(o, bx.coerceAtLeast(-1f), by.coerceAtLeast(-1f))
+        }
+        o.moveTo(x, y); waitStill(o, x, y)
+    }
+
+    /** Ждём, пока камера доедет (или перестанет двигаться), не дольше 15 с. */
+    private fun waitStill(o: Onvif, x: Float, y: Float) {
+        val until = monoMs() + 15_000
+        var prev: Pair<Float, Float>? = null
+        while (monoMs() < until) {
+            Thread.sleep(200)
+            val p = o.position() ?: continue
+            pos = p
+            if (abs(p.first - x) < 0.004f && abs(p.second - y) < 0.004f) break
+            if (prev != null && abs(p.first - prev.first) < 0.001f && abs(p.second - prev.second) < 0.001f) break
+            prev = p
+        }
+        lastSeen = pos; lastChangeAt = monoMs()
+    }
+
+    /** Видео не меняется ≥ STILL_MS (кадры после since): картинка устоялась. */
+    private fun videoStill(since: Long, timeoutMs: Long): Triple<Long, ByteArray, Boolean>? {
+        val until = monoMs() + timeoutMs
+        var anchor: Triple<Long, ByteArray, Boolean>? = null
+        while (monoMs() < until) {
+            val f = frame.get()
+            if (f != null && f.first > since && f !== anchor) {
+                when {
+                    anchor == null -> anchor = f
+                    ViewAlign.same(anchor.second, f.second) <= STABLE -> anchor = f
+                    f.first - anchor.first >= STILL_MS -> return f
+                }
+            }
+            Thread.sleep(50)
+        }
+        return null
+    }
+
+    /**
+     * Кадр, который точно снят после остановки камеры. Видео идёт с задержкой (бывает и несколько секунд):
+     * перед поворотом картинка стояла (goTo), значит, первое её изменение — наш поворот; ждём его,
+     * потом — пока картинка снова простоит секунду.
+     */
+    private fun stillFrame(): ByteArray {
+        val b = before
+        var seen = monoMs()
+        if (bigMove && b != null) {
+            val until = cmdAt + 15_000
+            var changedAt = 0L
+            while (changedAt == 0L && monoMs() < until) {
+                val f = frame.get()
+                if (f != null && f.first > cmdAt && ViewAlign.same(b, f.second) < 0.9f) changedAt = f.first
+                else Thread.sleep(50)
+            }
+            if (changedAt == 0L) throw Unreliable("видео не показывает поворот")
+            lagMs = changedAt - cmdAt
+            seen = changedAt
+        } else Thread.sleep(minOf(lagMs, 4000L))
+        return videoStill(seen, 15_000)?.second ?: throw Unreliable("картинка не устоялась")
+    }
+
+    /** Задержка видео (замеряется по первому кадру, где виден поворот). */
+    @Volatile private var lagMs = VIDEO_LAG_MS
+
+    /** Сверить вид и довернуть по сдвигу картинки (до 2 раз). null — вид не совпал. */
+    private fun refine(o: Onvif, ref: ByteArray, x0: Float, y0: Float, t0view: CamView): CamView? {
+        var x = x0; var y = y0
+        var prevFix = Float.MAX_VALUE
+        repeat(3) { i ->
+            val cur = stillFrame()
+            val m = ViewAlign.match(ref, cur)
+            Logger.i(TAG, "сверка вида: совпадение ${"%.2f".format(m.score)}, поправка ${"%.3f".format(m.panFix)} / ${"%.3f".format(m.tiltFix)}, задержка видео $lagMs мс")
+            if (!m.good) return null
+            if (abs(m.panFix) < 0.008f && abs(m.tiltFix) < 0.02f) return t0view.copy(x = x, y = y)
+            if (i == 2) throw Unreliable("поправка не сошлась за 3 шага")
+            // после доворота поправка должна уменьшиться; нет — кадры не те (видео отстаёт), не крутим дальше
+            val fix = abs(m.panFix) + abs(m.tiltFix) / 4
+            if (fix > prevFix * 0.6f) throw Unreliable("поправка не уменьшается")
+            prevFix = fix
+            x = (x + m.panFix).coerceIn(-1f, 1f); y = (y + m.tiltFix).coerceIn(-1f, 1f)
+            goTo(o, x, y)
+        }
+        return t0view.copy(x = x, y = y)
+    }
+
+    /**
+     * Обзор: едем к ближнему краю, потом к дальнему, на наклоне эталона, и сравниваем каждый кадр с эталоном.
+     * Где была камера в момент кадра — по опросу положения с поправкой на задержку видео (замеряем в начале
+     * каждого прохода: когда картинка тронулась). После первого совпадения ещё несколько кадров ищем лучшее
+     * (ближе к центру — точнее), по нему останавливаемся, доворачиваем и проверяем.
+     */
+    private fun search(o: Onvif, ref: ByteArray, y: Float, t0view: CamView): CamView? {
+        val p0 = o.position() ?: return null
+        val ends = if (p0.first >= 0) listOf(1f, -1f) else listOf(-1f, 1f)
+        for (end in ends) {
+            val track = ArrayList<Pair<Long, Float>>()
+            val still = videoStill(monoMs() - 500, 4000)
+            val legStart = monoMs()
+            o.moveTo(end, y)
+            var lag = -1L
+            var lastFrameT = still?.first ?: 0L
+            var best: Pair<Float, Float>? = null          // (совпадение, где смотрит эталон)
+            var bestAt = 0L
+            var stopped = 0
+            val until = legStart + 20_000
+            while (monoMs() < until) {
+                o.position()?.let { p ->
+                    val now = monoMs()
+                    if (track.isNotEmpty() && abs(p.first - track.last().second) < 0.001f) stopped++ else stopped = 0
+                    track.add(now to p.first); pos = p
+                }
+                val f = frame.get()
+                if (f != null && f.first > lastFrameT) {
+                    lastFrameT = f.first
+                    if (lag < 0) {
+                        // задержка видео: первый кадр, где картинка тронулась
+                        if (still == null || ViewAlign.same(still.second, f.second) < 0.9f) { lag = f.first - legStart; lagMs = lag }
+                    }
+                    if (lag >= 0) {
+                        val m = ViewAlign.match(ref, f.second, maxDx = 0.5f, maxDy = 0.35f)
+                        if (m.good && (best == null || m.score > best.first)) {
+                            best = m.score to (at(track, f.first - lag) + m.panFix)
+                            bestTilt = (y + m.tiltFix).coerceIn(-1f, 1f); bestAt = f.first
+                        }
+                    }
+                }
+                // совпадение было и уже 1,5 с не улучшается — останавливаемся и встаём туда
+                if (best != null && lastFrameT - bestAt > 1500) break
+                if (stopped >= 3 && abs(track.last().second - end) < 0.01f && (lag < 0 || lastFrameT - legStart > lag + 1500)) break
+                Thread.sleep(80)
+            }
+            val b = best ?: continue
+            o.stop()
+            val x = b.second.coerceIn(-1f, 1f)
+            Logger.i(TAG, "обзор: лучшее совпадение ${"%.2f".format(b.first)} → ${"%.3f".format(x)} (задержка видео $lag мс)")
+            goTo(o, x, bestTilt)
+            runCatching { refine(o, ref, x, bestTilt, t0view) }.getOrNull()?.let { return it }
+        }
+        return null
+    }
+
+    private var bestTilt = 0f
+
+    /** Положение камеры в момент t (по опросу, линейно). */
+    private fun at(track: List<Pair<Long, Float>>, t: Long): Float {
+        if (t <= track.first().first) return track.first().second
+        for (i in 1 until track.size) if (track[i].first >= t) {
+            val (t0, x0) = track[i - 1]; val (t1, x1) = track[i]
+            return x0 + (x1 - x0) * (t - t0).toFloat() / maxOf(1L, t1 - t0)
+        }
+        return track.last().second
+    }
+
+    fun shutdown() = exec.shutdownNow()
+
+    companion object {
+        const val TAG = "BabymonPtz"
+        /** Опрос положения: повернули — вернём через 1–2 опроса после остановки (≤ 10 с). */
+        const val POLL_MS = 2_000L
+        /** Соседние кадры настолько похожи — картинка устоялась (шум сжатия, дыхание, мелкие движения — не помеха). */
+        const val STABLE = 0.93f
+        const val STILL_MS = 1000L
+        const val BACKLASH = 0.03f      // люфт ≈ 0,016 — проезжаем за цель на 0,03
+        const val VIDEO_LAG_MS = 600L
+    }
+}

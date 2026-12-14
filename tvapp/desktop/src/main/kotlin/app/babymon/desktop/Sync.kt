@@ -1,0 +1,429 @@
+package app.babymon.desktop
+
+import app.babymon.tv.core.Config
+import app.babymon.tv.core.Logger
+import app.babymon.tv.core.GridMask
+import app.babymon.tv.core.Mode
+import app.babymon.tv.core.SceneFingerprint
+import app.babymon.tv.core.SyncCrypto
+import app.babymon.tv.core.SyncDoc
+import fi.iki.elonen.NanoHTTPD
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
+import org.json.JSONArray
+import org.json.JSONObject
+import java.util.Base64
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.Executors
+import java.util.concurrent.ScheduledFuture
+import java.util.concurrent.TimeUnit
+
+/**
+ * Синхронизация настроек между устройствами (ТВ, телефоны) по домашней Wi-Fi.
+ *
+ * У каждого устройства — своя полная копия; обмен только изменениями. Связывание — один раз, по 6-значному коду.
+ * Обмен: при запуске, через пару секунд после любой правки и раз в минуту. Выключенное устройство заберёт
+ * изменения при следующем запуске. Конфликты — по частям (камера, режимы, каждая комната), побеждает более позднее.
+ * Всё, что уходит в сеть, зашифровано общим ключом пары (пароль камеры в сети не виден).
+ *
+ * Не синхронизируется то, что у каждого устройства своё: Telegram, окно/тревога, громкость, нагрузка.
+ *
+ * Mac: копия SyncManager из приложения для Android (тот же протокол и формат частей); устройства находит по UDP-маяку
+ * (его же шлют ТВ и телефоны), mDNS не нужен.
+ */
+class SyncManager(private val app: AppState, private val prefs: Prefs) {
+    data class Peer(val id: String, val name: String, val secret: ByteArray,
+                    @Volatile var host: String? = null, @Volatile var port: Int = 0,
+                    @Volatile var lastSync: Long = 0, @Volatile var online: Boolean = false)
+    data class Found(val id: String, val name: String, val host: String, val port: Int)
+
+    val myId: String = prefs.getString("id") ?: SyncCrypto.randomBytes(5).joinToString("") { "%02x".format(it) }
+        .also { prefs.put("id", it) }
+    val myName: String = "Mac " + computerName()
+
+    val peers = CopyOnWriteArrayList<Peer>()
+    val found = ConcurrentHashMap<String, Found>()
+    @Volatile private var doc = SyncDoc.decode(prefs.getString("doc") ?: "")
+
+    private val exec = Executors.newSingleThreadScheduledExecutor { Thread(it, "sync") }   // состояние — только здесь
+    private val io = Executors.newCachedThreadPool { Thread(it, "sync-io") }               // сеть — отдельно (без взаимных блокировок)
+    private val http = OkHttpClient.Builder().connectTimeout(4, TimeUnit.SECONDS).readTimeout(6, TimeUnit.SECONDS).build()
+    private var server: Server? = null
+    private var pending: ScheduledFuture<*>? = null
+
+    // окно связывания на этом устройстве (показан код)
+    @Volatile private var pairCode: String? = null
+    @Volatile private var pairUntil = 0L
+    @Volatile private var pendingPeer: Peer? = null
+    @Volatile var onPaired: ((String) -> Unit)? = null
+
+    fun start() {
+        loadPeers()
+        exec.execute {
+            runCatching { snapshot() }.onFailure { Logger.e(TAG, "snapshot", it) }
+            startServer()
+            startBeacon()
+        }
+        exec.scheduleWithFixedDelay({ syncAll() }, 4, 60, TimeUnit.SECONDS)   // при запуске и раз в минуту
+    }
+
+    /** Выход из приложения: закрыть сервер и маяк (порты освобождаются сразу). */
+    fun stop() {
+        runCatching { server?.stop() }
+        runCatching { beaconSock?.close() }
+        exec.shutdownNow(); io.shutdownNow()
+    }
+
+    /** Настройки поменялись на этом устройстве — разослать через 1.5 с (несколько правок подряд — одним обменом). */
+    fun localChanged() {
+        pending?.cancel(false)
+        pending = exec.schedule({ if (snapshot()) syncAll() }, 1500, TimeUnit.MILLISECONDS)
+    }
+
+    // ---------------- части настроек ----------------
+    private fun localSections(): Map<String, String> {
+        val c = app.config
+        val m = LinkedHashMap<String, String>()
+        m["camera"] = JSONObject().put("host", c.cameraHost).put("port", c.cameraPort).put("user", c.cameraUser)
+            .put("pass", c.cameraPass).put("as", c.analysisStream).put("vs", c.viewStream).toString()
+        m["sleep"] = JSONObject().put("activeSec", c.activeSec).put("windowSec", c.windowSec).put("cooldownSec", c.cooldownSec)
+            .put("pixelRatio", c.pixelRatio.toDouble()).put("maxBlob", c.maxBlobRatio.toDouble())
+            .put("varThr", c.varThreshold.toDouble()).put("suppress", c.suppressIfAdultSec).toString()
+        m["safe"] = JSONObject().put("activeSec", c.safeActiveSec).put("cooldownSec", c.safeCooldownSec)
+            .put("adult", c.safeSuppressIfAdultSec).toString()
+        m["general"] = JSONObject().put("cry", c.cryDetect).put("cryAdult", c.cryIgnoreIfAdult).put("autoRoom", c.autoRoom).put("ptz", c.ptzAuto).put("ptzReturn", c.ptzReturnSec)
+            .put("detector", c.detectorEnabled).put("conf", c.detectConf.toDouble()).toString()
+        m["current"] = JSONObject().put("room", c.roomName).put("mode", c.mode.name).toString()
+        for (r in app.rooms()) {
+            // у текущей комнаты самые свежие зоны — в настройках
+            val z = if (r.name == c.roomName) Triple(c.zones, c.ignore, c.danger) else Triple(r.zones, r.ignore, r.danger)
+            m["room:" + r.name] = JSONObject().put("zones", z.first.encode()).put("ignore", z.second.encode())
+                .put("danger", z.third.encode()).put("views", ConfigStore.viewsToJson(r.views)).put("fp", JSONArray(r.fingerprints.map { SceneFingerprint.encode(it) })).toString()
+        }
+        return m
+    }
+
+    /** Сравнить с документом: изменённые части получают новое время. true — что-то поменялось. */
+    private fun snapshot(): Boolean {
+        val local = localSections()
+        val now = System.currentTimeMillis()
+        val s = HashMap(doc.sections)
+        var changed = false
+        // новая версия приложения: в разделах могли появиться новые поля — это не правка человека.
+        // Данные обновляем, а время оставляем прежним, иначе старые настройки этого устройства
+        // «перебьют» более свежие правки на другом (так и было при обновлении до 0.8).
+        val upgraded = prefs.getInt("fmt", 0) != Version.build
+        for ((k, d) in local) {
+            val cur = s[k]
+            if (cur?.data != d) {
+                val v = if (upgraded && cur != null) cur.v else maxOf(now, (cur?.v ?: 0) + 1)
+                s[k] = SyncDoc.Section(v, d); changed = true
+            }
+        }
+        if (upgraded) { prefs.put("fmt", Version.build); Logger.i(TAG, "новая версия: разделы обновлены без новой метки времени") }
+        for ((k, cur) in s.entries.toList()) if (k.startsWith("room:") && k !in local && cur.data != null) {
+            s[k] = SyncDoc.Section(maxOf(now, cur.v + 1), null); changed = true      // комнату удалили
+        }
+        if (changed) saveDoc(SyncDoc(s))
+        return changed
+    }
+
+    private fun saveDoc(d: SyncDoc) { doc = d; prefs.put("doc", d.encode()) }
+
+    /** Слить пришедшее и применить у себя то, что победило. Только в потоке exec. */
+    private fun mergeIn(remote: SyncDoc) {
+        snapshot()
+        val merged = doc.merge(remote)
+        val changed = doc.changedIn(merged)
+        if (changed.isEmpty()) return
+        Logger.i(TAG, "получены изменения: ${changed.joinToString()}")
+        apply(merged, changed)
+        // локальная запись тех же данных может отличаться в мелочах (округление) — запоминаем её, не меняя время,
+        // иначе устройства бесконечно пересылали бы друг другу «новые» версии
+        val local = localSections()
+        val s = HashMap(merged.sections)
+        for ((k, sec) in merged.sections) if (sec.data != null && local[k] != null && local[k] != sec.data) s[k] = sec.copy(data = local[k])
+        saveDoc(SyncDoc(s))
+    }
+
+    private fun apply(merged: SyncDoc, changed: Set<String>) {
+        var c: Config = app.config
+        fun obj(k: String) = merged.sections[k]?.data?.let { runCatching { JSONObject(it) }.getOrNull() }
+        if ("camera" in changed) obj("camera")?.let { j ->
+            c = c.copy(cameraHost = j.optString("host", c.cameraHost), cameraPort = j.optInt("port", c.cameraPort),
+                cameraUser = j.optString("user", c.cameraUser), cameraPass = j.optString("pass", c.cameraPass),
+                analysisStream = j.optString("as", c.analysisStream), viewStream = j.optString("vs", c.viewStream))
+        }
+        if ("sleep" in changed) obj("sleep")?.let { j ->
+            c = c.copy(activeSec = j.optDouble("activeSec", c.activeSec), windowSec = j.optDouble("windowSec", c.windowSec),
+                cooldownSec = j.optDouble("cooldownSec", c.cooldownSec),
+                pixelRatio = j.optDouble("pixelRatio", c.pixelRatio.toDouble()).toFloat(),
+                maxBlobRatio = j.optDouble("maxBlob", c.maxBlobRatio.toDouble()).toFloat(),
+                varThreshold = j.optDouble("varThr", c.varThreshold.toDouble()).toFloat(),
+                suppressIfAdultSec = j.optDouble("suppress", c.suppressIfAdultSec))
+        }
+        if ("safe" in changed) obj("safe")?.let { j ->
+            c = c.copy(safeActiveSec = j.optDouble("activeSec", c.safeActiveSec), safeCooldownSec = j.optDouble("cooldownSec", c.safeCooldownSec),
+                safeSuppressIfAdultSec = j.optDouble("adult", c.safeSuppressIfAdultSec))
+        }
+        if ("general" in changed) obj("general")?.let { j ->
+            c = c.copy(cryDetect = j.optBoolean("cry", c.cryDetect), cryIgnoreIfAdult = j.optBoolean("cryAdult", c.cryIgnoreIfAdult), autoRoom = j.optBoolean("autoRoom", c.autoRoom), ptzAuto = j.optBoolean("ptz", c.ptzAuto), ptzReturnSec = j.optDouble("ptzReturn", c.ptzReturnSec),
+                detectorEnabled = j.optBoolean("detector", c.detectorEnabled), detectConf = j.optDouble("conf", c.detectConf.toDouble()).toFloat())
+        }
+        if ("current" in changed) obj("current")?.let { j ->
+            c = c.copy(roomName = j.optString("room", c.roomName),
+                mode = runCatching { Mode.valueOf(j.optString("mode")) }.getOrDefault(c.mode))
+        }
+        val rooms = merged.sections.filter { it.key.startsWith("room:") && it.value.data != null }.mapNotNull { (k, sec) ->
+            val j = runCatching { JSONObject(sec.data!!) }.getOrNull() ?: return@mapNotNull null
+            fun g(n: String) = GridMask.decode(j.optString(n))?.resample(GridMask.COLS, GridMask.ROWS) ?: GridMask()
+            val fa = j.optJSONArray("fp")
+            ConfigStore.Room(k.removePrefix("room:"), g("zones"), g("ignore"),
+                if (fa == null) emptyList() else (0 until fa.length()).mapNotNull { SceneFingerprint.decode(fa.getString(it)) }, g("danger"),
+                ConfigStore.viewsFromJson(j.optJSONObject("views")))
+        }
+        if (rooms.isEmpty()) return                                  // хотя бы одна комната должна остаться
+        val cur = rooms.firstOrNull { it.name == c.roomName } ?: rooms.first()
+        c = c.copy(roomName = cur.name, zones = cur.zones, ignore = cur.ignore, danger = cur.danger)
+        runCatching { app.applySynced(c, rooms) }.onFailure { Logger.e(TAG, "apply", it) }
+    }
+
+    // ---------------- обмен ----------------
+    private fun syncAll() { for (p in peers) if (p.host != null) io.execute { syncWith(p) } }
+
+    /** Один обмен: отправляем свой документ, в ответ — документ другого устройства (уже слитый с нашим). */
+    private fun syncWith(p: Peer): Boolean = runCatching {
+        val mine = exec.submit<String> { snapshot(); doc.encode() }.get()
+        val body = Base64.getEncoder().encodeToString(SyncCrypto.encrypt(p.secret, mine.toByteArray()))
+        val req = Request.Builder().url(url(p.host!!, p.port, "/sync")).header("X-Peer", myId)
+            .post(body.toRequestBody("text/plain".toMediaType())).build()
+        val text = http.newCall(req).execute().use { r -> check(r.isSuccessful) { "HTTP ${r.code}" }; r.body!!.string() }
+        val plain = SyncCrypto.decrypt(p.secret, Base64.getDecoder().decode(text.trim())) ?: error("не расшифровано")
+        exec.submit { mergeIn(SyncDoc.decode(String(plain))) }.get()
+        p.lastSync = System.currentTimeMillis(); p.online = true; savePeers()
+        true
+    }.getOrElse { Logger.w(TAG, "обмен с «${p.name}» не удался: ${it.message}"); p.online = false; false }
+
+    private fun url(host: String, port: Int, path: String): String {
+        val h = if (host.contains(':')) "[" + host.substringBefore('%') + "]" else host
+        return "http://$h:$port$path"
+    }
+
+    // ---------------- связывание ----------------
+    /** Показать код на этом устройстве: другое устройство введёт его и заберёт наши настройки. */
+    fun openPairing(): String {
+        val code = (100000 + java.security.SecureRandom().nextInt(900000)).toString()
+        pairCode = code; pairUntil = System.currentTimeMillis() + 3 * 60_000; pendingPeer = null
+        return code
+    }
+    fun closePairing() { pairCode = null; pendingPeer = null }
+
+    /**
+     * Ввести код с другого устройства. Настройки ЭТОГО устройства заменяются настройками того (камера, комнаты, режимы).
+     * Вызывать не из главного потока. Возвращает текст ошибки или null.
+     */
+    fun pairWith(f: Found, code: String): String? = runCatching {
+        val salt = SyncCrypto.randomBytes(16)
+        val req = Request.Builder().url(url(f.host, f.port, "/pair"))
+            .post(JSONObject().put("id", myId).put("name", myName).put("salt", Base64.getEncoder().encodeToString(salt))
+                .toString().toRequestBody("application/json".toMediaType())).build()
+        val text = http.newCall(req).execute().use { r ->
+            if (r.code == 403) return "На «${f.name}» сейчас не показан код. Нажмите там «Показать код» и попробуйте снова."
+            check(r.isSuccessful) { "HTTP ${r.code}" }; r.body!!.string()
+        }
+        val plain = SyncCrypto.decrypt(SyncCrypto.keyFromCode(code.filter { it.isDigit() }, salt), Base64.getDecoder().decode(text.trim()))
+            ?: return "Неверный код. На «${f.name}» нажмите «Показать код» ещё раз — код одноразовый."
+        val j = JSONObject(String(plain))
+        val p = Peer(j.getString("id"), j.getString("name"), Base64.getDecoder().decode(j.getString("secret")), f.host, f.port)
+        exec.submit {
+            peers.removeAll { it.id == p.id }; peers.add(p); savePeers()
+            // всё своё — «старее» любого чужого: при первом обмене победят настройки того устройства
+            val local = localSections()
+            saveDoc(SyncDoc(local.mapValues { (k, d) -> SyncDoc.Section(0, if (k.startsWith("room:")) null else d) }))
+        }.get()
+        if (!syncWith(p)) "Связь установлена, но обмен не удался — повторю автоматически" else null
+    }.getOrElse { "Не удалось связаться с «${f.name}»: ${it.message}" }
+
+    fun unlink(id: String) {
+        val p = peers.firstOrNull { it.id == id } ?: return
+        peers.remove(p); savePeers()
+        io.execute {
+            runCatching {   // сообщить второму устройству, чтобы и оно забыло пару
+                val body = Base64.getEncoder().encodeToString(SyncCrypto.encrypt(p.secret, "unlink".toByteArray()))
+                http.newCall(Request.Builder().url(url(p.host ?: return@runCatching, p.port, "/unlink")).header("X-Peer", myId)
+                    .post(body.toRequestBody("text/plain".toMediaType())).build()).execute().close()
+            }
+        }
+    }
+
+    // ---------------- сервер ----------------
+    private inner class Server(port: Int) : NanoHTTPD(port) {
+        override fun serve(s: IHTTPSession): Response = runCatching {
+            if (s.method != Method.POST) return notFound()
+            // обмен и отвязка — только от связанных устройств: чужие запросы отклоняем, не читая тело
+            val known = peers.any { it.id == (s.headers["x-peer"] ?: "") } || pendingPeer?.id == s.headers["x-peer"]
+            if (s.uri != "/pair" && !known) return newFixedLengthResponse(Response.Status.FORBIDDEN, "text/plain", "unknown")
+            val body = readBody(s, if (s.uri == "/sync") MAX_SYNC_BODY else 16 * 1024)
+                ?: return newFixedLengthResponse(Response.Status.BAD_REQUEST, "text/plain", "too large")
+            when (s.uri) {
+                "/pair" -> pair(body)
+                "/sync" -> sync(s.headers["x-peer"] ?: "", body)
+                "/unlink" -> {
+                    val id = s.headers["x-peer"] ?: ""
+                    val p = peers.firstOrNull { it.id == id }
+                    if (p != null && SyncCrypto.decrypt(p.secret, Base64.getDecoder().decode(body.trim())) != null) { peers.remove(p); savePeers() }
+                    text("ok")
+                }
+                else -> notFound()
+            }
+        }.getOrElse { Logger.w(TAG, "запрос ${s.uri}: ${it.message}"); newFixedLengthResponse(Response.Status.BAD_REQUEST, "text/plain", "bad") }
+
+        /**
+         * Тело запроса — сами и с ограничением размера. (NanoHTTPD.parseBody пишет тело любого размера во временный
+         * файл и читает его в память целиком: огромный запрос из сети переполнил бы память или диск.)
+         */
+        private fun readBody(s: IHTTPSession, max: Int): String? {
+            val len = s.headers["content-length"]?.toLongOrNull() ?: return ""
+            if (len < 0 || len > max) return null
+            val buf = ByteArray(len.toInt())
+            var off = 0
+            while (off < buf.size) { val n = s.inputStream.read(buf, off, buf.size - off); if (n < 0) break; off += n }
+            return String(buf, 0, off, Charsets.UTF_8)
+        }
+
+        private fun pair(body: String): Response {
+            val code = pairCode
+            if (code == null || System.currentTimeMillis() > pairUntil) return newFixedLengthResponse(Response.Status.FORBIDDEN, "text/plain", "closed")
+            pairCode = null                                  // код одноразовый: одна попытка
+            val j = JSONObject(body)
+            val secret = SyncCrypto.randomBytes(32)
+            pendingPeer = Peer(j.getString("id"), j.optString("name", "устройство"), secret)
+            val answer = JSONObject().put("id", myId).put("name", myName).put("secret", Base64.getEncoder().encodeToString(secret))
+            val key = SyncCrypto.keyFromCode(code, Base64.getDecoder().decode(j.getString("salt")))
+            return text(Base64.getEncoder().encodeToString(SyncCrypto.encrypt(key, answer.toString().toByteArray())))
+        }
+
+        private fun sync(id: String, body: String): Response {
+            val box = Base64.getDecoder().decode(body.trim())
+            var p = peers.firstOrNull { it.id == id }
+            var plain = p?.let { SyncCrypto.decrypt(it.secret, box) }
+            if (plain == null) {
+                // первый обмен после связывания — второе устройство угадало код и знает общий ключ
+                val pp = pendingPeer?.takeIf { it.id == id } ?: return newFixedLengthResponse(Response.Status.FORBIDDEN, "text/plain", "unknown")
+                plain = SyncCrypto.decrypt(pp.secret, box) ?: return newFixedLengthResponse(Response.Status.FORBIDDEN, "text/plain", "key")
+                pendingPeer = null
+                peers.removeAll { it.id == id }; peers.add(pp); p = pp
+                found[id]?.let { pp.host = it.host; pp.port = it.port }
+                savePeers()
+                Logger.i(TAG, "связано с «${pp.name}»")
+                javax.swing.SwingUtilities.invokeLater { onPaired?.invoke(pp.name) }
+            }
+            val remote = SyncDoc.decode(String(plain))
+            val out = exec.submit<String> { mergeIn(remote); doc.encode() }.get()
+            p!!.lastSync = System.currentTimeMillis(); p.online = true
+            return text(Base64.getEncoder().encodeToString(SyncCrypto.encrypt(p.secret, out.toByteArray())))
+        }
+
+        private fun text(t: String) = newFixedLengthResponse(Response.Status.OK, "text/plain", t)
+        private fun notFound() = newFixedLengthResponse(Response.Status.NOT_FOUND, "text/plain", "404")
+    }
+
+    private var port = 0
+
+    private fun startServer() {
+        for (p in listOf(PORT, 0)) {
+            val s = Server(p)
+            if (runCatching { s.start(NanoHTTPD.SOCKET_READ_TIMEOUT, true) }.isSuccess) { server = s; port = s.listeningPort; break }
+        }
+        Logger.i(TAG, "синхронизация: «$myName» ($myId), порт $port")
+    }
+
+    // ---------------- поиск устройств: UDP-маяк (если роутер режет mDNS) ----------------
+    private var beaconSock: java.net.DatagramSocket? = null
+
+    private fun startBeacon() {
+        if (port == 0) return
+        val sock = runCatching {
+            java.net.DatagramSocket(null).apply {
+                reuseAddress = true; broadcast = true; bind(java.net.InetSocketAddress(BEACON_PORT))
+            }
+        }.onFailure { Logger.w(TAG, "маяк: ${it.message}") }.getOrNull() ?: return
+        beaconSock = sock
+        Thread({
+            val buf = ByteArray(512)
+            while (true) {
+                val pkt = java.net.DatagramPacket(buf, buf.size)
+                if (runCatching { sock.receive(pkt) }.isFailure) { Thread.sleep(1000); continue }
+                val parts = String(pkt.data, 0, pkt.length).split(" ")
+                if (parts.size < 4 || parts[0] != "BABYMON1" || parts[1] == myId) continue
+                val id = parts[1]; val port = parts[2].toIntOrNull() ?: continue
+                val name = runCatching { String(Base64.getDecoder().decode(parts[3]), Charsets.UTF_8) }.getOrDefault(id)
+                val host = pkt.address.hostAddress ?: continue
+                onFound(Found(id, name, host, port))
+            }
+        }, "sync-beacon").apply { isDaemon = true }.start()
+        exec.scheduleWithFixedDelay({ sendBeacon() }, 0, 5, TimeUnit.SECONDS)
+    }
+
+    private fun sendBeacon() {
+        val sock = beaconSock ?: return
+        val msg = "BABYMON1 $myId $port ${Base64.getEncoder().encodeToString(myName.toByteArray())}".toByteArray()
+        val targets = mutableSetOf<java.net.InetAddress>(java.net.InetAddress.getByName("255.255.255.255"))
+        runCatching {   // и широковещательный адрес каждой сети (некоторые точки доступа не пропускают 255.255.255.255)
+            java.net.NetworkInterface.getNetworkInterfaces()?.toList()?.filter { it.isUp && !it.isLoopback }
+                ?.forEach { ni -> ni.interfaceAddresses.mapNotNull { it.broadcast }.forEach { targets.add(it) } }
+        }
+        for (t in targets) runCatching { sock.send(java.net.DatagramPacket(msg, msg.size, t, BEACON_PORT)) }
+    }
+
+    /** Нашли устройство (mDNS или маяк): запомнить адрес; связанное — сразу обменяться. */
+    private fun onFound(f: Found) {
+        if (f.id == myId) return
+        found[f.id] = f
+        peers.firstOrNull { it.id == f.id }?.let { p ->
+            val moved = p.host != f.host || p.port != f.port
+            if (moved) { p.host = f.host; p.port = f.port; savePeers() }
+            if (moved || (!p.online && System.currentTimeMillis() - lastTry.getOrDefault(p.id, 0L) > 15_000)) {
+                lastTry[p.id] = System.currentTimeMillis()
+                io.execute { syncWith(p) }
+            }
+        }
+    }
+    private val lastTry = ConcurrentHashMap<String, Long>()
+
+    // ---------------- хранение пар ----------------
+    private fun loadPeers() {
+        val a = runCatching { JSONArray(prefs.getString("peers") ?: "[]") }.getOrNull() ?: return
+        peers.clear()
+        for (i in 0 until a.length()) a.getJSONObject(i).let { o ->
+            peers.add(Peer(o.getString("id"), o.getString("name"), Base64.getDecoder().decode(o.getString("secret")),
+                o.optString("host").ifEmpty { null }, o.optInt("port"), o.optLong("last")))
+        }
+    }
+
+    @Synchronized private fun savePeers() {
+        val a = JSONArray()
+        peers.forEach { p ->
+            a.put(JSONObject().put("id", p.id).put("name", p.name).put("secret", Base64.getEncoder().encodeToString(p.secret))
+                .put("host", p.host ?: "").put("port", p.port).put("last", p.lastSync))
+        }
+        prefs.put("peers", a.toString())
+    }
+
+    companion object {
+        /** Предел тела обмена: весь документ настроек с видами камеры — сотни КБ; 8 МБ с большим запасом. */
+        const val MAX_SYNC_BODY = 8 * 1024 * 1024
+        const val PORT = 8767
+        const val BEACON_PORT = 8768
+        const val TYPE = "_babymon._tcp."
+        private const val TAG = "BabymonSync"
+    }
+}
+
+/** Имя Mac для списка устройств (как в «Системные настройки → Основные → Общий доступ»). */
+fun computerName(): String = runCatching {
+    ProcessBuilder("scutil", "--get", "ComputerName").start().inputStream.bufferedReader().readText().trim()
+}.getOrNull()?.takeIf { it.isNotEmpty() } ?: runCatching { java.net.InetAddress.getLocalHost().hostName }.getOrDefault("Mac")

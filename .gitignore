@@ -1,0 +1,22 @@
+# Python-прототип
+.venv/
+__pycache__/
+.pytest_cache/
+*.pt
+*_ncnn_model/
+weights/
+/yolo11n-416.onnx
+# личное: пароли, снимки дома
+.env
+config.yaml
+out/
+# сборка (готовые APK и DMG — в Releases на GitHub)
+tvapp/.gradle/
+tvapp/.kotlin/
+tvapp/build/
+tvapp/*/build/
+tvapp/dist/
+tvapp/local.properties
+.DS_Store
+*.iml
+.idea/
