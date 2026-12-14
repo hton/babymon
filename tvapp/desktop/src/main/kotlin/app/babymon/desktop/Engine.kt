@@ -1,6 +1,5 @@
 package app.babymon.desktop
 
-import app.babymon.tv.core.DetectRegion
 import app.babymon.tv.core.CamView
 import app.babymon.tv.core.CameraWatch
 import app.babymon.tv.core.Config
@@ -220,8 +219,7 @@ class Engine(private val app: AppState) : Monitor.Listener, PtzController.Host {
                     mon.markDetectionStarted(ts)
                     yoloExec.execute {
                         try {
-                            // в области зон малыша крупнее: так видно и лежащего рядом взрослого (на всём кадре нейросеть его не замечает)
-                            val dets = DetectRegion.detect(rgba, w, h, mon.cfg.zones) { px, pw, ph -> y.detect(px, pw, ph, cfg.detectConf) }
+                            val dets = y.detect(rgba, w, h, cfg.detectConf)
                             status.yoloMs = y.lastMs
                             mon.onDetections(ts, dets, w, h, gw, gh)
                         } catch (t: Throwable) { Logger.e(TAG, "YOLO", t) } finally { yoloBusy.set(false) }

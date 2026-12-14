@@ -95,25 +95,3 @@ class PtzLeaderTest {
         L.reset()
     }
 }
-
-class DetectRegionTest {
-    @org.junit.Test fun cropsAroundZones() {
-        val z = app.babymon.tv.core.GridMask(64, 36)
-        org.junit.Assert.assertNull(app.babymon.tv.core.DetectRegion.of(z, 640, 360))           // зон нет — весь кадр
-        for (r in 10 until 20) for (c in 20 until 40) z[c, r] = true
-        val rect = app.babymon.tv.core.DetectRegion.of(z, 640, 360)!!
-        org.junit.Assert.assertArrayEquals(intArrayOf(136, 36, 328, 228), rect)              // зоны 200..400 × 100..200 + запас 64 с каждой стороны
-        val rgba = ByteArray(640 * 360 * 4) { (it / 4 % 640).toByte() }
-        val dets = app.babymon.tv.core.DetectRegion.detect(rgba, 640, 360, z) { px, w, h ->
-            org.junit.Assert.assertEquals(328, w); org.junit.Assert.assertEquals(228, h)
-            org.junit.Assert.assertEquals(136.toByte(), px[0])                                // вырезка с нужного места
-            listOf(app.babymon.tv.core.Detection("person", 0.5f, 10f, 20f, 30f, 40f))
-        }
-        org.junit.Assert.assertEquals(146f, dets[0].x1); org.junit.Assert.assertEquals(56f, dets[0].y1)
-        // широкая область (кровать) — две половины с перекрытием
-        val t = app.babymon.tv.core.DetectRegion.tiles(intArrayOf(0, 60, 640, 300))
-        org.junit.Assert.assertEquals(2, t.size)
-        org.junit.Assert.assertArrayEquals(intArrayOf(0, 60, 365, 300), t[0])
-        org.junit.Assert.assertArrayEquals(intArrayOf(275, 60, 365, 300), t[1])
-    }
-}
