@@ -203,6 +203,16 @@ class CoreTest {
         assertEquals(1f, buf.get(20 * 64 + 10), 1e-6f)       // картинка
     }
 
+    @Test fun yoloPreprocessSmoothsWhenShrinking() {
+        // вертикальные полосы в 1 пиксель (чёрная/белая) при уменьшении вдвое — серый, а не одна из полос
+        val w = 64; val h = 36
+        val rgba = ByteArray(w * h * 4) { i -> if ((i / 4) % w % 2 == 0) 0 else 255.toByte() }
+        val buf = FloatBuffer.allocate(3 * 32 * 32)
+        val lb = Yolo.preprocess(rgba, w, h, 32, buf)
+        val v = buf.get((lb.padY.toInt() + 5) * 32 + 10)
+        assertEquals(0.5f, v, 0.01f)
+    }
+
     @Test fun yoloOnlyForMotionNearZones() {
         // зона малыша — левая четверть кадра; движение справа нейросеть не запускает, рядом с зоной — запускает
         val cfg = Config(zones = GridMask.fromPolygons(listOf(Config.poly(0f, 0f, 0.25f, 0f, 0.25f, 1f, 0f, 1f))), ignore = GridMask())

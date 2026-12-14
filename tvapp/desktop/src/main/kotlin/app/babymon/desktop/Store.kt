@@ -30,6 +30,7 @@ class Prefs(private val file: File) {
 
     @Synchronized fun getString(k: String): String? = if (data.has(k)) data.getString(k) else null
     @Synchronized fun getInt(k: String, d: Int): Int = if (data.has(k)) data.getInt(k) else d
+    @Synchronized fun getLong(k: String, d: Long): Long = if (data.has(k)) data.getLong(k) else d
     @Synchronized fun put(k: String, v: Any) { data.put(k, v); flush() }
 
     private fun flush() {

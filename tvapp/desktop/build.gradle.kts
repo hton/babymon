@@ -7,8 +7,8 @@ plugins {
 }
 
 /** Версия приложения для Mac (номер сборки растёт с каждой выпущенной версией — для синхронизации настроек). */
-val appVersion = "0.9.2"
-val appBuild = 3
+val appVersion = "0.9.3"
+val appBuild = 4
 
 kotlin { jvmToolchain(17) }
 
@@ -42,11 +42,11 @@ dependencies {
 val genRes = tasks.register("genRes") {
     val out = layout.buildDirectory.dir("generated/res")
     inputs.property("v", "$appVersion/$appBuild")
-    inputs.file("../app/src/main/assets/yolo11n-416.onnx")
+    inputs.file("../app/src/main/assets/yolo26n-416.onnx")
     outputs.dir(out)
     doLast {
         val d = out.get().asFile; d.mkdirs()
-        file("../app/src/main/assets/yolo11n-416.onnx").copyTo(d.resolve("yolo11n-416.onnx"), overwrite = true)
+        file("../app/src/main/assets/yolo26n-416.onnx").copyTo(d.resolve("yolo26n-416.onnx"), overwrite = true)
         d.resolve("version.properties").writeText("version=$appVersion\nbuild=$appBuild\n")
     }
 }

@@ -2,13 +2,17 @@ package app.babymon.tv.core
 
 import java.nio.FloatBuffer
 
-/** Пред- и постобработка YOLO11 (выход [1, 84, N]: cx, cy, w, h + 80 классов COCO). Без зависимостей от Android. */
+/** Пред- и постобработка YOLO11/YOLO26 (выход [1, 84, N]: cx, cy, w, h + 80 классов COCO). Без зависимостей от Android. */
 object Yolo {
     val COCO = mapOf(0 to "person", 14 to "bird", 15 to "cat", 16 to "dog")
 
     class Letterbox(val size: Int, val scale: Float, val padX: Float, val padY: Float)
 
-    /** RGBA (w*h*4) → тензор 1x3xSxS с «леттербоксом» (серые поля 114), значения 0..1. */
+    /**
+     * RGBA (w*h*4) → тензор 1x3xSxS с «леттербоксом» (серые поля 114), значения 0..1.
+     * Уменьшение — билинейное, как cv2.INTER_LINEAR при обучении модели: при выборке «по ближайшему пикселю»
+     * уверенность падала заметно (на кадре с камеры 0,48 вместо 0,65).
+     */
     fun preprocess(rgba: ByteArray, w: Int, h: Int, size: Int, out: FloatBuffer): Letterbox {
         val scale = minOf(size.toFloat() / w, size.toFloat() / h)
         val nw = (w * scale).toInt(); val nh = (h * scale).toInt()
@@ -16,15 +20,27 @@ object Yolo {
         val plane = size * size
         val arr = FloatArray(3 * plane) { 114f / 255f }
         val px0 = padX.toInt(); val py0 = padY.toInt()
+        // по горизонтали: два соседних столбца и вес правого
+        val x0 = IntArray(nw); val x1 = IntArray(nw); val fx = FloatArray(nw)
+        for (x in 0 until nw) {
+            val sx = ((x + 0.5f) / scale - 0.5f).coerceIn(0f, (w - 1).toFloat())
+            x0[x] = sx.toInt(); x1[x] = minOf(w - 1, x0[x] + 1); fx[x] = sx - x0[x]
+        }
+        val k = 1f / 255f
         for (y in 0 until nh) {
-            val sy = minOf(h - 1, (y / scale).toInt())
+            val sy = ((y + 0.5f) / scale - 0.5f).coerceIn(0f, (h - 1).toFloat())
+            val ya = sy.toInt(); val yb = minOf(h - 1, ya + 1); val fy = sy - ya
+            val ra = ya * w; val rb = yb * w
+            val row = (y + py0) * size + px0
             for (x in 0 until nw) {
-                val sx = minOf(w - 1, (x / scale).toInt())
-                val si = (sy * w + sx) * 4
-                val di = (y + py0) * size + (x + px0)
-                arr[di] = (rgba[si].toInt() and 0xff) / 255f
-                arr[plane + di] = (rgba[si + 1].toInt() and 0xff) / 255f
-                arr[2 * plane + di] = (rgba[si + 2].toInt() and 0xff) / 255f
+                val a = (ra + x0[x]) * 4; val b = (ra + x1[x]) * 4; val c = (rb + x0[x]) * 4; val d = (rb + x1[x]) * 4
+                val wx = fx[x]
+                val di = row + x
+                for (ch in 0 until 3) {
+                    val top = (rgba[a + ch].toInt() and 0xff) * (1 - wx) + (rgba[b + ch].toInt() and 0xff) * wx
+                    val bot = (rgba[c + ch].toInt() and 0xff) * (1 - wx) + (rgba[d + ch].toInt() and 0xff) * wx
+                    arr[ch * plane + di] = (top * (1 - fy) + bot * fy) * k
+                }
             }
         }
         out.rewind(); out.put(arr); out.rewind()

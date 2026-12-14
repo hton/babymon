@@ -8,6 +8,7 @@ import app.babymon.tv.core.Mode
 import app.babymon.tv.core.SceneFingerprint
 import app.babymon.tv.core.SyncCrypto
 import app.babymon.tv.core.SyncDoc
+import app.babymon.tv.core.SyncStatus
 import fi.iki.elonen.NanoHTTPD
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
@@ -46,6 +47,14 @@ class SyncManager(private val app: AppState, private val prefs: Prefs) {
     val myName: String = "Mac " + computerName()
 
     val peers = CopyOnWriteArrayList<Peer>()
+
+    /** Когда настройки последний раз менялись здесь или пришли с другого устройства (для предупреждения о недоставке). */
+    @Volatile var changedAt: Long = prefs.getLong("changedAt", 0L); private set
+    private fun markChanged() { val t = System.currentTimeMillis(); changedAt = t; prefs.put("changedAt", t) }
+
+    /** Предупреждение, если последние изменения не дошли до какого-то из связанных устройств. */
+    fun undeliveredWarning(): String? =
+        SyncStatus.warning(changedAt, peers.map { SyncStatus.PeerState(it.name, it.lastSync) }, System.currentTimeMillis())
     val found = ConcurrentHashMap<String, Found>()
     @Volatile private var doc = SyncDoc.decode(prefs.getString("doc") ?: "")
 
@@ -129,7 +138,7 @@ class SyncManager(private val app: AppState, private val prefs: Prefs) {
         for ((k, cur) in s.entries.toList()) if (k.startsWith("room:") && k !in local && cur.data != null) {
             s[k] = SyncDoc.Section(maxOf(now, cur.v + 1), null); changed = true      // комнату удалили
         }
-        if (changed) saveDoc(SyncDoc(s))
+        if (changed) { saveDoc(SyncDoc(s)); markChanged() }
         return changed
     }
 
@@ -143,6 +152,7 @@ class SyncManager(private val app: AppState, private val prefs: Prefs) {
         if (changed.isEmpty()) return
         Logger.i(TAG, "получены изменения: ${changed.joinToString()}")
         apply(merged, changed)
+        markChanged()
         // локальная запись тех же данных может отличаться в мелочах (округление) — запоминаем её, не меняя время,
         // иначе устройства бесконечно пересылали бы друг другу «новые» версии
         val local = localSections()

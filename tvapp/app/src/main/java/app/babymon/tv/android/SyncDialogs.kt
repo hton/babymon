@@ -23,7 +23,7 @@ object SyncDialogs {
         return "Это устройство: «${sm.myName}». Связано с:\n" + sm.peers.joinToString("\n") { p ->
             "• ${p.name} — " + (if (p.online) "на связи" else "не в сети") +
                 (if (p.lastSync > 0) ", обмен ${fmt.format(Date(p.lastSync))}" else "")
-        }
+        } + (sm.undeliveredWarning()?.let { "\n\n$it" } ?: "")
     }
 
     fun link(a: Activity, onDone: () -> Unit) {

@@ -2,7 +2,9 @@ package app.babymon.tv.core
 
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class SyncTest {
@@ -95,3 +97,26 @@ class PtzLeaderTest {
         L.reset()
     }
 }
+
+class SyncStatusTest {
+    private val min = 60_000L
+    private val now = 1_800_000_000_000L
+
+    @Test fun warnsOnlyAboutDevicesWithoutExchangeAfterChange() {
+        val changed = now - 10 * min
+        val peers = listOf(SyncStatus.PeerState("ТВ", now - min), SyncStatus.PeerState("Телефон", now - 60 * min))
+        assertEquals(listOf("Телефон"), SyncStatus.undelivered(changed, peers, now).map { it.name })
+        val w = SyncStatus.warning(changed, peers, now)!!
+        assertTrue(w, "«Телефон» — нет связи с" in w)
+        assertFalse(w, "«ТВ»" in w)
+    }
+
+    @Test fun noWarningWhileChangeIsInFlightOrDelivered() {
+        val peers = listOf(SyncStatus.PeerState("Телефон", now - 60 * min))
+        assertEquals(null, SyncStatus.warning(now - 30_000, peers, now))          // меньше 1,5 мин — ещё в пути
+        assertEquals(null, SyncStatus.warning(0, peers, now))                     // изменений не было
+        assertEquals(null, SyncStatus.warning(now - 10 * min, listOf(SyncStatus.PeerState("ТВ", now - min)), now))
+        assertTrue(SyncStatus.warning(now - 10 * min, listOf(SyncStatus.PeerState("Новый", 0)), now)!!.contains("ещё не было обмена"))
+    }
+}
+

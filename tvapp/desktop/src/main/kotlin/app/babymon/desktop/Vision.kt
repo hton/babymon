@@ -23,7 +23,7 @@ import javax.imageio.IIOImage
 import javax.imageio.ImageIO
 import javax.imageio.ImageWriteParam
 
-/** YOLO11n (ONNX Runtime) — та же модель и обработка, что на ТВ. */
+/** YOLO26n (ONNX Runtime) — та же модель и обработка, что на ТВ. */
 class YoloDetector(threads: Int = 2) : AutoCloseable {
     private val env = OrtEnvironment.getEnvironment().also { runCatching { it.setTelemetry(false) } }
     private val session: OrtSession
@@ -63,7 +63,7 @@ class YoloDetector(threads: Int = 2) : AutoCloseable {
 
     override fun close() { session.close() }
 
-    companion object { const val MODEL = "yolo11n-416.onnx" }
+    companion object { const val MODEL = "yolo26n-416.onnx" }
 }
 
 /** Кадр с разметкой (как на ТВ): красное — движение малыша, серое — исключённое, жёлтое/красное — зоны, рамки YOLO. */

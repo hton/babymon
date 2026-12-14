@@ -8,7 +8,7 @@ import app.babymon.tv.core.Detection
 import app.babymon.tv.core.Yolo
 import java.nio.FloatBuffer
 
-/** YOLO11n через ONNX Runtime (CPU, XNNPACK недоступен на всех ARMv7 — используем стандартный провайдер). */
+/** YOLO26n через ONNX Runtime (CPU, XNNPACK недоступен на всех ARMv7 — используем стандартный провайдер). */
 class YoloDetector(ctx: Context, threads: Int = 1) : AutoCloseable {
     private val env = OrtEnvironment.getEnvironment().also { runCatching { it.setTelemetry(false) } }
     private val session: OrtSession
@@ -18,7 +18,7 @@ class YoloDetector(ctx: Context, threads: Int = 1) : AutoCloseable {
     @Volatile var lastMs = 0L; private set
 
     init {
-        // вход 416×416: в ~2.4 раза меньше вычислений, чем 640, взрослых находит так же (проверено на кадрах камеры)
+        // YOLO26n, вход 416: на Mi Box ~1,34 с против 1,54 с у YOLO11n-416; int8 там медленнее — не используем
         val bytes = ctx.assets.open(MODEL).use { it.readBytes() }
         val opts = OrtSession.SessionOptions().apply {
             setIntraOpNumThreads(threads)
@@ -50,5 +50,5 @@ class YoloDetector(ctx: Context, threads: Int = 1) : AutoCloseable {
 
     override fun close() { session.close() }
 
-    companion object { const val MODEL = "yolo11n-416.onnx" }
+    companion object { const val MODEL = "yolo26n-416.onnx" }
 }
