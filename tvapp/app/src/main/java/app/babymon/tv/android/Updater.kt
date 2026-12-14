@@ -71,12 +71,47 @@ object Updater {
     }
 
     private fun offer(a: Activity, u: Updates.Update) {
-        AlertDialog.Builder(a).setTitle("Доступна версия ${u.version}")
-            .setMessage("Сейчас установлена ${BuildConfig.VERSION_NAME}. Скачать и установить новую версию (${u.size / 1_000_000} МБ)?\n\n" +
-                "Настройки, комнаты и зоны сохранятся. Что нового: ${Updates.PAGE}")
-            .setPositiveButton("Обновить") { _, _ -> install(a, u) }
+        val b = AlertDialog.Builder(a).setTitle("Доступна версия ${u.version}")
+        val head = "Сейчас установлена ${BuildConfig.VERSION_NAME}. Скачать и установить новую версию (${u.size / 1_000_000} МБ)?\n" +
+            "Настройки, комнаты и зоны сохранятся."
+        if (u.notes.isEmpty()) b.setMessage("$head\n\nЧто нового: ${Updates.PAGE}")
+        else b.setView(notesView(b.context, head, u.notes))
+        b.setPositiveButton("Обновить") { _, _ -> install(a, u) }
             .setNegativeButton("Позже", null)
             .show()
+    }
+
+    /**
+     * Текст и список изменений с прокруткой (не выше ~55% экрана). На ТВ список выбирается пультом:
+     * стрелки листают, «вниз» в конце — к кнопкам. На телефоне листается пальцем.
+     */
+    private fun notesView(ctx: Context, head: String, notes: String): android.view.View {
+        val pad = Ui.dp(ctx, 20)
+        val maxH = (ctx.resources.displayMetrics.heightPixels * 0.55).toInt()
+        val list = object : android.widget.ScrollView(ctx) {
+            override fun onMeasure(w: Int, h: Int) =
+                super.onMeasure(w, android.view.View.MeasureSpec.makeMeasureSpec(maxH, android.view.View.MeasureSpec.AT_MOST))
+        }.apply {
+            isFocusable = Platform.tv; isScrollbarFadingEnabled = false
+            // рамка видна, когда список выбран пультом
+            background = android.graphics.drawable.StateListDrawable().apply {
+                addState(intArrayOf(android.R.attr.state_focused), android.graphics.drawable.GradientDrawable().apply {
+                    setColor(0); cornerRadius = Ui.dp(ctx, 6).toFloat(); setStroke(Ui.dp(ctx, 2), Ui.ACCENT)
+                })
+            }
+            setPadding(Ui.dp(ctx, 8), Ui.dp(ctx, 6), Ui.dp(ctx, 8), Ui.dp(ctx, 6))
+            addView(android.widget.TextView(ctx).apply { text = notes; textSize = if (Platform.tv) 15f else 14f; setLineSpacing(0f, 1.15f) })
+        }
+        return android.widget.LinearLayout(ctx).apply {
+            orientation = android.widget.LinearLayout.VERTICAL
+            setPadding(pad, Ui.dp(ctx, 12), pad, 0)
+            addView(android.widget.TextView(ctx).apply { text = head; textSize = if (Platform.tv) 16f else 15f })
+            addView(android.widget.TextView(ctx).apply {
+                text = if (Platform.tv) "Что нового (стрелками — листать):" else "Что нового:"
+                textSize = 14f; setPadding(0, Ui.dp(ctx, 12), 0, Ui.dp(ctx, 4)); setTypeface(typeface, android.graphics.Typeface.BOLD)
+            })
+            addView(list, android.widget.LinearLayout.LayoutParams(-1, -2))
+        }
     }
 
     private fun install(a: Activity, u: Updates.Update) {

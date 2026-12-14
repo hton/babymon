@@ -38,9 +38,15 @@ object Updater {
     }
 
     private fun offer(parent: Component, u: Updates.Update) {
-        val r = JOptionPane.showOptionDialog(parent,
-            "Сейчас установлена ${Version.name}. Скачать и установить версию ${u.version} (${u.size / 1_000_000} МБ)?\n" +
-                "Видеоняня перезапустится; настройки, комнаты и зоны сохранятся.",
+        val head = "Сейчас установлена ${Version.name}. Скачать и установить версию ${u.version} (${u.size / 1_000_000} МБ)?\n" +
+            "Видеоняня перезапустится; настройки, комнаты и зоны сохранятся."
+        // что нового — с прокруткой, если список длинный
+        val message: Any = if (u.notes.isEmpty()) head else arrayOf<Any>(head, " ", "Что нового:",
+            javax.swing.JScrollPane(javax.swing.JTextArea(u.notes).apply {
+                isEditable = false; lineWrap = true; wrapStyleWord = true; caretPosition = 0
+                font = javax.swing.UIManager.getFont("Label.font"); border = javax.swing.BorderFactory.createEmptyBorder(6, 8, 6, 8)
+            }).apply { preferredSize = java.awt.Dimension(520, minOf(300, 40 + 18 * u.notes.lines().size)) })
+        val r = JOptionPane.showOptionDialog(parent, message,
             "Доступна версия ${u.version}", JOptionPane.DEFAULT_OPTION, JOptionPane.QUESTION_MESSAGE, null,
             arrayOf("Обновить", "Позже"), "Обновить")
         if (r == 0) install(parent, u)

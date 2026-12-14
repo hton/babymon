@@ -77,6 +77,28 @@ class UpdatesTest {
         org.junit.Assert.assertNull(app.babymon.tv.core.Updates.pick(json, "tv", "apk", "0.8.4"))
         org.junit.Assert.assertEquals("0.10.0", app.babymon.tv.core.Updates.pick(json, "macos", "dmg", "0.9.1")?.version)  // 0.10 > 0.9
     }
+
+    @org.junit.Test fun collectsNotesOfAllSkippedReleases() {
+        // как в ответе GitHub: перевод строки, кавычки и \\ в тексте экранированы
+        fun esc(t: String) = t.replace("\\", "\\\\").replace("\"", "\\\"").replace("\r", "\\r").replace("\n", "\\n")
+        fun rel(tag: String, tv: String, body: String) = """{"tag_name":"$tag","name":"ТВ $tv","body":"${esc(body)}","assets":[
+          {"name":"x","size":5,"browser_download_url":"https://github.com/hton/babymon/releases/download/$tag/babymon-tv-$tv.apk"}]}"""
+        val j = "[" + listOf(
+            rel("c", "0.8.15", "ТВ 0.8.15\r\n- пауза 10 с\n- \"кавычки\" и «»"),
+            rel("b", "0.8.14", "- экран зон"),
+            rel("a", "0.8.13", "- старое")).joinToString(",") + "]"
+        val u = app.babymon.tv.core.Updates.pick(j, "tv", "apk", "0.8.13")!!
+        org.junit.Assert.assertEquals("0.8.15", u.version)
+        // от новых к старым, заголовок не повторяется, пункты — «•», установленная 0.8.13 не входит
+        org.junit.Assert.assertEquals("ТВ 0.8.15\n• пауза 10 с\n• \"кавычки\" и «»\n\nТВ 0.8.14\n• экран зон", u.notes)
+    }
+
+    @org.junit.Test fun miniJsonParses() {
+        val v = app.babymon.tv.core.MiniJson.parse("""{"a":[1,2.5,-3e2],"b":true,"c":null,"d":"x\ty","e":{}}""") as Map<*, *>
+        org.junit.Assert.assertEquals(listOf(1.0, 2.5, -300.0), v["a"])
+        org.junit.Assert.assertEquals(true, v["b"]); org.junit.Assert.assertNull(v["c"])
+        org.junit.Assert.assertEquals("x\ty", v["d"]); org.junit.Assert.assertEquals(emptyMap<String, Any>(), v["e"])
+    }
 }
 
 class PtzLeaderTest {

@@ -13,7 +13,8 @@ object Updates {
     const val REPO = "hton/babymon"
     const val PAGE = "https://github.com/$REPO/releases"
 
-    data class Update(val version: String, val url: String, val size: Long)
+    /** notes — что нового во всех выпусках новее установленной версии (от новых к старым); пусто — не известно. */
+    data class Update(val version: String, val url: String, val size: Long, val notes: String = "")
 
     /** Есть ли версия новее current для устройства kind («tv», «phone», «macos»). null — нет. Блокирующий вызов. */
     fun check(kind: String, ext: String, current: String): Update? {
@@ -21,15 +22,33 @@ object Updates {
         return pick(json, kind, ext, current)
     }
 
-    /** Разбор ответа GitHub без JSON-библиотеки (её нет в общих проверках): адреса файлов и их размеры. */
+    private class Release(val name: String, val body: String, val version: String?, val url: String, val size: Long)
+
+    /** Ответ GitHub: самый новый файл своего устройства и изменения всех выпусков, где версия устройства новее current. */
     fun pick(json: String, kind: String, ext: String, current: String): Update? {
-        val re = Regex("\"size\"\\s*:\\s*(\\d+)[^{}]*?\"browser_download_url\"\\s*:\\s*\"([^\"]+)\"")
         val name = Regex("babymon-${Regex.escape(kind)}-(\\d+(?:\\.\\d+)*)\\.${Regex.escape(ext)}$")
-        return re.findAll(json).mapNotNull { m ->
-            val url = m.groupValues[2]
-            val v = name.find(url.substringAfterLast('/'))?.groupValues?.get(1) ?: return@mapNotNull null
-            Update(v, url, m.groupValues[1].toLong())
-        }.filter { newer(it.version, current) }.maxWithOrNull { a, b -> compare(a.version, b.version) }
+        val releases = (MiniJson.parse(json) as? List<*>).orEmpty().mapNotNull { r ->
+            val o = r as? Map<*, *> ?: return@mapNotNull null
+            val asset = (o["assets"] as? List<*>).orEmpty().mapNotNull { it as? Map<*, *> }.firstNotNullOfOrNull { a ->
+                val url = a["browser_download_url"] as? String ?: return@firstNotNullOfOrNull null
+                name.find(url.substringAfterLast('/'))?.groupValues?.get(1)?.let { v -> Triple(v, url, (a["size"] as? Double)?.toLong() ?: 0L) }
+            }
+            Release((o["name"] as? String).orEmpty().ifEmpty { (o["tag_name"] as? String).orEmpty() }, (o["body"] as? String).orEmpty(),
+                asset?.first, asset?.second.orEmpty(), asset?.third ?: 0L)
+        }
+        val newer = releases.filter { it.version != null && newer(it.version, current) }
+        val best = newer.maxWithOrNull { a, b -> compare(a.version!!, b.version!!) } ?: return null
+        val notes = newer.sortedWith { a, b -> compare(b.version!!, a.version!!) }
+            .mapNotNull { r -> notesOf(r.name, r.body).takeIf { it.isNotEmpty() } }.joinToString("\n\n")
+        return Update(best.version!!, best.url, best.size, notes)
+    }
+
+    /** Текст выпуска для показа: заголовок, пункты «•», без повтора заголовка и пустых строк. */
+    fun notesOf(title: String, body: String): String {
+        val lines = body.replace("\r", "").lines().map { it.trim() }.filter { it.isNotEmpty() && it != title.trim() }
+            .map { l -> if (l.startsWith("- ") || l.startsWith("* ")) "• " + l.substring(2).trim() else l.trimStart('#').trim() }
+        if (lines.isEmpty()) return ""
+        return (listOf(title.trim()).filter { it.isNotEmpty() } + lines).joinToString("\n")
     }
 
     fun newer(v: String, current: String) = compare(v, current) > 0
