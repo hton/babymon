@@ -310,16 +310,21 @@ class PtzController(private val host: Host, threads: java.util.concurrent.Thread
     /** Задержка видео (замеряется по первому кадру, где виден поворот). */
     @Volatile private var lagMs = VIDEO_LAG_MS
 
-    /** Сверить вид и довернуть по сдвигу картинки (до 2 раз). null — вид не совпал. */
-    private fun refine(o: Onvif, ref: ByteArray, x0: Float, y0: Float, t0view: CamView): CamView? {
+    /**
+     * Сверить вид и довернуть по сдвигу картинки (до 2 раз). null — вид не совпал.
+     * loose — после обзора: остановились с промахом (задержка видео в этот момент бывает больше замеренной),
+     * поэтому первому кадру хватает слабого совпадения, чтобы довернуть; засчитывается только хорошее.
+     */
+    private fun refine(o: Onvif, ref: ByteArray, x0: Float, y0: Float, t0view: CamView, loose: Boolean = false): CamView? {
         var x = x0; var y = y0
         var prevFix = Float.MAX_VALUE
         repeat(3) { i ->
             val cur = stillFrame()
             val m = ViewAlign.match(ref, cur)
             Logger.i(TAG, "сверка вида: совпадение ${"%.2f".format(m.score)}, поправка ${"%.3f".format(m.panFix)} / ${"%.3f".format(m.tiltFix)}, задержка видео $lagMs мс")
-            if (!m.good) return null
-            if (abs(m.panFix) < 0.008f && abs(m.tiltFix) < 0.02f) return t0view.copy(x = x, y = y)
+            val small = abs(m.panFix) < 0.008f && abs(m.tiltFix) < 0.02f
+            if (m.good && small) return t0view.copy(x = x, y = y)
+            if (!m.good && !(loose && i == 0 && m.score >= LOOSE && !small)) return null
             if (i == 2) throw Unreliable("поправка не сошлась за 3 шага")
             // после доворота поправка должна уменьшиться; нет — кадры не те (видео отстаёт), не крутим дальше
             val fix = abs(m.panFix) + abs(m.tiltFix) / 4
@@ -385,7 +390,7 @@ class PtzController(private val host: Host, threads: java.util.concurrent.Thread
             Logger.i(TAG, "обзор: лучшее совпадение ${"%.2f".format(b.first)} → ${"%.3f".format(x)} (задержка видео $lag мс)" +
                 (c.room?.let { ", вид комнаты «$it»" } ?: ""))
             goTo(o, x, bestTilt)
-            runCatching { refine(o, c.ref, x, bestTilt, c.view) }.getOrNull()?.let { return c.room to it }
+            runCatching { refine(o, c.ref, x, bestTilt, c.view, loose = true) }.getOrNull()?.let { return c.room to it }
         }
         return null
     }
@@ -413,5 +418,7 @@ class PtzController(private val host: Host, threads: java.util.concurrent.Thread
         const val STILL_MS = 1000L
         const val BACKLASH = 0.03f      // люфт ≈ 0,016 — проезжаем за цель на 0,03
         const val VIDEO_LAG_MS = 600L
+        /** После обзора: столько хватает, чтобы довернуть по сдвигу (засчитывается только ViewAlign.GOOD). */
+        const val LOOSE = 0.25f
     }
 }
