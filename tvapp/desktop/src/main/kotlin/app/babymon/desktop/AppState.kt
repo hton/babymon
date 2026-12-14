@@ -39,7 +39,7 @@ class AppState(val store: ConfigStore) {
     }
 
     private fun currentView(): FloatArray? = engine?.monitor?.rooms?.freshView(monoMs() / 1000.0)
-    private fun clearRoomNotice() { engine?.status?.roomNotice = "" }
+    fun clearRoomNotice() { engine?.status?.roomNotice = "" }
 
     @Synchronized
     fun saveRoom(name: String, zones: GridMask, ignore: GridMask, danger: GridMask? = null) {
@@ -93,6 +93,22 @@ class AppState(val store: ConfigStore) {
         val r = rooms[i]
         skipRoomCheckOnce = manual
         updateConfig(config.copy(roomName = r.name, zones = r.zones, ignore = r.ignore, danger = r.danger))
+    }
+
+    /**
+     * Камера точно в сохранённом положении комнаты (вид совпал с эталоном поворота). Если комната по нынешнему виду
+     * не узнаётся (например, её выбрали вручную, пока камера была повёрнута), — запомнить этот вид.
+     */
+    @Synchronized
+    fun confirmView(name: String) {
+        val view = currentView() ?: return
+        val rooms = rooms()
+        val i = rooms.indexOfFirst { it.name == name }
+        if (i < 0) return
+        val fps = rooms[i].fingerprints
+        if ((fps.maxOfOrNull { SceneFingerprint.similarity(it, view) } ?: 0f) >= RoomRecognizer.STAY) return
+        rooms[i] = rooms[i].copy(fingerprints = (fps + listOf(view)).takeLast(RoomRecognizer.MAX_FP))
+        store.saveRooms(rooms)
     }
 
     @Synchronized

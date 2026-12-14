@@ -7,8 +7,8 @@ plugins {
 }
 
 /** Версия приложения для Mac (номер сборки растёт с каждой выпущенной версией — для синхронизации настроек). */
-val appVersion = "0.9.1"
-val appBuild = 2
+val appVersion = "0.9.2"
+val appBuild = 3
 
 kotlin { jvmToolchain(17) }
 
@@ -137,6 +137,29 @@ val packageApp = tasks.register<Exec>("packageApp") {
         val app = outDir.resolve("Babymon.app")
         val named = outDir.resolve("Видеоняня.app")
         app.renameTo(named)
+        // помощник уведомлений: macOS показывает их от имени «Видеоняни», нажатие открывает приложение
+        val helper = named.resolve("Contents/Helpers/Notify.app/Contents")
+        helper.resolve("MacOS").mkdirs(); helper.resolve("Resources").mkdirs()
+        sh("swiftc", "-O", "-target", "arm64-apple-macos12", "-o", helper.resolve("MacOS/notify").path, file("packaging/notifier/main.swift").path)
+        file("packaging/Babymon.icns").copyTo(helper.resolve("Resources/Babymon.icns"), overwrite = true)
+        helper.resolve("Info.plist").writeText("""<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "https://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>CFBundleName</key><string>Видеоняня</string>
+  <key>CFBundleDisplayName</key><string>Видеоняня</string>
+  <key>CFBundleIdentifier</key><string>app.babymon.desktop.notify</string>
+  <key>CFBundleExecutable</key><string>notify</string>
+  <key>CFBundleIconFile</key><string>Babymon.icns</string>
+  <key>CFBundlePackageType</key><string>APPL</string>
+  <key>CFBundleShortVersionString</key><string>$appVersion</string>
+  <key>CFBundleVersion</key><string>$appBuild</string>
+  <key>LSMinimumSystemVersion</key><string>12.0</string>
+  <key>LSUIElement</key><true/>
+</dict>
+</plist>
+""")
+        sh("codesign", "--force", "--sign", "-", named.resolve("Contents/Helpers/Notify.app").path)
         sh("codesign", "--force", "--deep", "--sign", "-", named.path)
     }
 }

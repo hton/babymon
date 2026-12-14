@@ -272,14 +272,37 @@ class MainActivity : Activity() {
 
     private fun chooseRoom(title: String = "Где сейчас камера?") = Dialogs.chooseRoom(this, title, onPick = { name ->
         val app = BabymonApp.of(this)
-        if (app.rooms().any { it.name == name }) {
+        val room = app.rooms().firstOrNull { it.name == name }
+        val ptz = MonitorService.instance?.ptz
+        if (room != null && ptz != null && app.config.ptzAuto && room.views[app.config.mode.name] != null) {
+            // у комнаты есть сохранённое положение камеры: сначала повернуть туда (с обзором, если вид не совпал);
+            // вид запоминаем только когда камера на месте — иначе повёрнутый вид испортил бы узнавание комнаты
+            app.switchRoom(name, manual = false)
+            app.clearRoomNotice()
+            android.widget.Toast.makeText(this, "Комната «$name»: поворачиваю камеру в сохранённое положение…", android.widget.Toast.LENGTH_LONG).show()
+            ptz.alignNow { r ->
+                if (r.startsWith("камера в положении") || r.startsWith("нашёл")) app.switchRoom(name)
+                android.widget.Toast.makeText(this, r.replaceFirstChar { it.uppercase() }, android.widget.Toast.LENGTH_LONG).show()
+            }
+        } else if (room != null) {
             app.switchRoom(name)
             android.widget.Toast.makeText(this, "Комната «$name»: зоны загружены", android.widget.Toast.LENGTH_SHORT).show()
         } else {
             app.saveRoom(name, GridMask(), GridMask())
             startActivity(Intent(this, ZoneEditorActivity::class.java))
         }
-    }, onDelete = { BabymonApp.of(this).deleteRoom(it) })
+    }, onDelete = { BabymonApp.of(this).deleteRoom(it) }, onReturn = returnCamera())
+
+    /** «Повернуть камеру обратно»: есть поворотная камера и сохранённое положение текущей комнаты. */
+    private fun returnCamera(): (() -> Unit)? {
+        val app = BabymonApp.of(this)
+        val ptz = MonitorService.instance?.ptz ?: return null
+        if (ptz.available != true || app.rooms().firstOrNull { it.name == app.config.roomName }?.views?.get(app.config.mode.name) == null) return null
+        return {
+            android.widget.Toast.makeText(this, "Ищу положение комнаты «${app.config.roomName}»…", android.widget.Toast.LENGTH_LONG).show()
+            ptz.alignNow { r -> android.widget.Toast.makeText(this, r.replaceFirstChar { it.uppercase() }, android.widget.Toast.LENGTH_LONG).show() }
+        }
+    }
 
     override fun onNewIntent(intent: Intent) { super.onNewIntent(intent); handleAlertIntent(intent) }
 

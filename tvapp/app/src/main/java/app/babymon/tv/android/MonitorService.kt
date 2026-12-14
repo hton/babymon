@@ -401,9 +401,11 @@ class MonitorService : Service(), Monitor.Listener, PtzController.Host {
             val done = java.util.concurrent.CountDownLatch(1)
             main.post { try { BabymonApp.of(this).updateCamView(room, mode.name, found) } finally { done.countDown() } }
             done.await(3, java.util.concurrent.TimeUnit.SECONDS)
+            // вид совпал с эталоном — камера на месте: когда кадр успокоится, запомнить вид комнаты, если он не узнаётся
+            main.postDelayed({ if (cfg.roomName == room) BabymonApp.of(this).confirmView(room) }, 20_000)
         }
         when {
-            searched && found != null -> notifyUser("📷 Камеру сдвигали — нашёл вид комнаты «$room» и повернул камеру обратно.")
+            searched && found != null -> { status.roomNotice = ""; notifyUser("📷 Камеру сдвигали — нашёл вид комнаты «$room» и повернул камеру обратно.") }
             searched -> notifyUser("📷 Не нашёл вид комнаты «$room» обзором по кругу — камеру перенесли? " +
                 "Поверните её и сохраните зоны заново (кнопка «Зоны»).")
             moved -> info("📷 Камера повёрнута в положение режима «${mode.title}»")

@@ -181,8 +181,27 @@ class MainWindow(private val appUi: AppUi) : JFrame("Видеоняня") {
         val m = JPopupMenu()
         if (title != null) m.add(JMenuItem(title).apply { isEnabled = false })
         val rooms = app.rooms().map { it.name }
+        if (engine.ptz.available == true && app.rooms().firstOrNull { it.name == app.config.roomName }?.views?.get(app.config.mode.name) != null) {
+            val cur = app.config.roomName
+            m.add(JMenuItem("↩ Повернуть камеру обратно в «$cur»").apply { addActionListener {
+                showInfo("Ищу положение комнаты «$cur»…")
+                engine.ptz.alignNow { r -> showInfo(r.replaceFirstChar { it.uppercase() }) }
+            } })
+            m.addSeparator()
+        }
         for (r in rooms) m.add(JMenuItem((if (r == app.config.roomName) "● " else "    ") + r).apply {
-            addActionListener { app.switchRoom(r); showInfo("Комната «$r»: зоны загружены") }
+            addActionListener {
+                val view = app.rooms().firstOrNull { it.name == r }?.views?.get(app.config.mode.name)
+                if (view != null && app.config.ptzAuto) {
+                    // сначала повернуть камеру в положение комнаты; вид запомнить, только когда она на месте
+                    app.switchRoom(r, manual = false); app.clearRoomNotice()
+                    showInfo("Комната «$r»: поворачиваю камеру в сохранённое положение…")
+                    engine.ptz.alignNow { res ->
+                        if (res.startsWith("камера в положении") || res.startsWith("нашёл")) app.switchRoom(r)
+                        showInfo(res.replaceFirstChar { it.uppercase() })
+                    }
+                } else { app.switchRoom(r); showInfo("Комната «$r»: зоны загружены") }
+            }
         })
         m.addSeparator()
         m.add(JMenuItem("Новая комната…").apply {

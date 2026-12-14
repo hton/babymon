@@ -76,7 +76,7 @@ class BabymonApp : Application() {
     private fun currentView(): FloatArray? =
         MonitorService.instance?.monitor?.rooms?.freshView(android.os.SystemClock.elapsedRealtime() / 1000.0)
 
-    private fun clearRoomNotice() { MonitorService.instance?.status?.roomNotice = "" }
+    fun clearRoomNotice() { MonitorService.instance?.status?.roomNotice = "" }
 
     /**
      * Сохранить зоны в комнату name и сделать её текущей. Вид с камеры в этот момент становится
@@ -146,6 +146,22 @@ class BabymonApp : Application() {
     }
 
     /** Запомнить ещё один вид комнаты (другой свет, ночь). Первый — эталон — сохраняется всегда. */
+    /**
+     * Камера точно в сохранённом положении комнаты (вид совпал с эталоном поворота). Если комната по нынешнему виду
+     * не узнаётся (например, её выбрали вручную, пока камера была повёрнута), — запомнить этот вид.
+     */
+    @Synchronized
+    fun confirmView(name: String) {
+        val view = currentView() ?: return
+        val rooms = rooms()
+        val i = rooms.indexOfFirst { it.name == name }
+        if (i < 0) return
+        val fps = rooms[i].fingerprints
+        if ((fps.maxOfOrNull { SceneFingerprint.similarity(it, view) } ?: 0f) >= RoomRecognizer.STAY) return
+        rooms[i] = rooms[i].copy(fingerprints = (fps + listOf(view)).takeLast(RoomRecognizer.MAX_FP))
+        store.saveRooms(rooms)
+    }
+
     @Synchronized
     fun addFingerprint(name: String, fp: FloatArray) {
         val rooms = rooms()

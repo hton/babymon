@@ -9,6 +9,7 @@ import java.awt.Frame
 import java.awt.MenuItem
 import java.awt.PopupMenu
 import java.awt.RenderingHints
+import java.io.File
 import java.awt.SystemTray
 import java.awt.TrayIcon
 import java.awt.geom.Arc2D
@@ -123,12 +124,23 @@ class AppUi(val app: AppState, val engine: Engine, val sync: SyncManager, privat
     }
 }
 
-/** Уведомления macOS (Центр уведомлений) — через osascript: работает без подписи приложения. */
+/**
+ * Уведомления macOS от имени «Видеоняни»: помощник Contents/Helpers/Notify.app (Swift, UNUserNotificationCenter).
+ * Нажатие на уведомление открывает видеоняню. Вне .app (разработка) — через osascript.
+ */
 object Notifier {
+    private val helper: File? = System.getProperty("jpackage.app-path")?.let { File(it) }
+        ?.let { generateSequence(it) { f -> f.parentFile }.firstOrNull { f -> f.name.endsWith(".app") } }
+        ?.resolve("Contents/Helpers/Notify.app/Contents/MacOS/notify")?.takeIf { it.canExecute() }
+
     fun post(title: String, text: String, sound: Boolean) {
-        fun q(s: String) = "\"" + s.replace("\\", "\\\\").replace("\"", "\\\"") + "\""
-        val script = "display notification ${q(text)} with title ${q(title)}" + if (sound) " sound name \"Glass\"" else ""
-        runCatching { ProcessBuilder("osascript", "-e", script).redirectErrorStream(true).start() }
+        val cmd = if (helper != null) listOfNotNull(helper.path, title, text, if (sound) "sound" else null)
+        else {
+            fun q(s: String) = "\"" + s.replace("\\", "\\\\").replace("\"", "\\\"") + "\""
+            listOf("osascript", "-e", "display notification ${q(text)} with title ${q(title)}" + if (sound) " sound name \"Glass\"" else "")
+        }
+        runCatching { ProcessBuilder(cmd).redirectErrorStream(true).redirectOutput(ProcessBuilder.Redirect.DISCARD).start() }
             .onFailure { Logger.w("Babymon", "уведомление macOS: ${it.message}") }
     }
 }
+

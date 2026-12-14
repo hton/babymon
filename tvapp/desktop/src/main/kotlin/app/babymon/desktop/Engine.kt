@@ -322,9 +322,11 @@ class Engine(private val app: AppState) : Monitor.Listener, PtzController.Host {
             val done = CountDownLatch(1)
             main.execute { try { app.updateCamView(room, mode.name, found) } finally { done.countDown() } }
             done.await(3, TimeUnit.SECONDS)
+            // вид совпал с эталоном — камера на месте: когда кадр успокоится, запомнить вид комнаты, если он не узнаётся
+            Thread { Thread.sleep(20_000); main.execute { if (cfg.roomName == room) app.confirmView(room) } }.apply { isDaemon = true }.start()
         }
         when {
-            searched && found != null -> notifyUser("📷 Камеру сдвигали — нашёл вид комнаты «$room» и повернул камеру обратно.")
+            searched && found != null -> { status.roomNotice = ""; notifyUser("📷 Камеру сдвигали — нашёл вид комнаты «$room» и повернул камеру обратно.") }
             searched -> notifyUser("📷 Не нашёл вид комнаты «$room» обзором по кругу — камеру перенесли? " +
                 "Поверните её и сохраните зоны заново (кнопка «Зоны»).")
             moved -> info("📷 Камера повёрнута в положение режима «${mode.title}»")

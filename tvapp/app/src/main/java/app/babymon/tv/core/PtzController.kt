@@ -83,7 +83,7 @@ class PtzController(private val host: Host, threads: java.util.concurrent.Thread
     /** Вид не совпадает с комнатой, хотя положение то же — камеру переставили: ищем. */
     fun onViewShifted() = request("вид не совпадает с комнатой", search = true)
 
-    /** Обзор уже был недавно (не нашёл) — пусть человек решает, где камера. */
+    /** Обзор недавно не нашёл вид комнаты — пусть человек решает, где камера. Удачный обзор не мешает следующему. */
     fun searchedRecently() = monoMs() - lastSearchAt < 10 * 60_000L
 
     /** Поискать положение сейчас (кнопка). */
@@ -167,9 +167,9 @@ class PtzController(private val host: Host, threads: java.util.concurrent.Thread
             if (!force && monoMs() - lastSearchAt < 10 * 60_000L) {
                 finish(null, moved, false); return "вид не совпадает с сохранённым"
             }
-            lastSearchAt = monoMs()
             val found = search(o, ref, t.y, t)
-            if (found != null) { finish(found, true, true); return "нашёл вид комнаты за ${sec(t0)} и повернул камеру" }
+            if (found != null) { lastSearchAt = -1_000_000L; finish(found, true, true); return "нашёл вид комнаты за ${sec(t0)} и повернул камеру" }
+            lastSearchAt = monoMs()      // не нашёл: следующий автоматический обзор не раньше чем через 10 мин
             o.moveTo(start.first, start.second); waitStill(o, start.first, start.second)
             moved = true
             finish(null, moved, true)
