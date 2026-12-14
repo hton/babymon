@@ -113,6 +113,33 @@ class PtzLeaderStartupTest {
     }
 }
 
+class RoomPartsTest {
+    private fun sec(v: Long, d: String?) = SyncDoc.Section(v, d)
+
+    @Test fun newerPartWinsSeparately() {
+        // как со спальней: приставка нашла положение поворота в 20:00, Mac запомнил вид комнаты в 20:08
+        val tv = SyncDoc(mapOf("room:Спальня" to sec(2000, "tv-all"), "views:Спальня" to sec(2000, "tv-views"), "fp:Спальня" to sec(1000, "old-fp")))
+        val mac = SyncDoc(mapOf("room:Спальня" to sec(2008, "mac-all"), "views:Спальня" to sec(1000, "old-views"), "fp:Спальня" to sec(2008, "mac-fp")))
+        for (m in listOf(tv.merge(mac), mac.merge(tv))) {
+            assertEquals("tv-views", m.sections["views:Спальня"]!!.data)     // положение — свежее с приставки
+            assertEquals("mac-fp", m.sections["fp:Спальня"]!!.data)          // вид для узнавания — свежий с Mac
+        }
+    }
+
+    @Test fun keys() {
+        assertTrue(RoomParts.isRoomKey("room:A")); assertTrue(RoomParts.isRoomKey("views:A")); assertFalse(RoomParts.isRoomKey("camera"))
+        assertEquals("room:Спальня", RoomParts.roomKeyOf("fp:Спальня"))
+        assertNull(RoomParts.roomKeyOf("room:Спальня"))
+    }
+
+    @Test fun firstVersionOfPartComesFromRoomRecord() {
+        val before = mapOf("room:A" to sec(1234, "x"))
+        assertEquals(1234L, RoomParts.firstVersion("views:A", before, now = 9999))   // после обновления — метка записи комнаты
+        assertEquals(9999L, RoomParts.firstVersion("views:B", before, now = 9999))   // новая комната — сейчас
+        assertEquals(9999L, RoomParts.firstVersion("camera", before, now = 9999))
+    }
+}
+
 class SyncStatusTest {
     private val min = 60_000L
     private val now = 1_800_000_000_000L

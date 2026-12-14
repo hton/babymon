@@ -14,6 +14,7 @@ import app.babymon.tv.core.GridMask
 import app.babymon.tv.core.Mode
 import app.babymon.tv.core.SceneFingerprint
 import app.babymon.tv.core.SyncCrypto
+import app.babymon.tv.core.RoomParts
 import app.babymon.tv.core.SyncDoc
 import app.babymon.tv.core.SyncStatus
 import fi.iki.elonen.NanoHTTPD
@@ -112,8 +113,15 @@ class SyncManager(private val app: BabymonApp) {
         for (r in app.rooms()) {
             // у текущей комнаты самые свежие зоны — в настройках
             val z = if (r.name == c.roomName) Triple(c.zones, c.ignore, c.danger) else Triple(r.zones, r.ignore, r.danger)
-            m["room:" + r.name] = JSONObject().put("zones", z.first.encode()).put("ignore", z.second.encode())
-                .put("danger", z.third.encode()).put("views", ConfigStore.viewsToJson(r.views)).put("fp", JSONArray(r.fingerprints.map { SceneFingerprint.encode(it) })).toString()
+            val views = ConfigStore.viewsToJson(r.views)
+            val fp = JSONArray(r.fingerprints.map { SceneFingerprint.encode(it) })
+            // общая запись — для старых версий; новые берут данные из частей (у каждой своя метка времени)
+            m[RoomParts.ROOM + r.name] = JSONObject().put("zones", z.first.encode()).put("ignore", z.second.encode())
+                .put("danger", z.third.encode()).put("views", views).put("fp", fp).toString()
+            m[RoomParts.ZONES + r.name] = JSONObject().put("zones", z.first.encode()).put("ignore", z.second.encode())
+                .put("danger", z.third.encode()).toString()
+            m[RoomParts.VIEWS + r.name] = JSONObject().put("views", views).toString()
+            m[RoomParts.FP + r.name] = JSONObject().put("fp", fp).toString()
         }
         return m
     }
@@ -131,12 +139,16 @@ class SyncManager(private val app: BabymonApp) {
         for ((k, d) in local) {
             val cur = s[k]
             if (cur?.data != d) {
-                val v = if (upgraded && cur != null) cur.v else maxOf(now, (cur?.v ?: 0) + 1)
+                val v = when {
+                    upgraded && cur != null -> cur.v
+                    cur == null -> RoomParts.firstVersion(k, doc.sections, now)   // новая часть комнаты — метка её записи
+                    else -> maxOf(now, cur.v + 1)
+                }
                 s[k] = SyncDoc.Section(v, d); changed = true
             }
         }
         if (upgraded) { prefs.edit().putInt("fmt", BuildConfig.VERSION_CODE).apply(); Log.i(TAG, "новая версия: разделы обновлены без новой метки времени") }
-        for ((k, cur) in s.entries.toList()) if (k.startsWith("room:") && k !in local && cur.data != null) {
+        for ((k, cur) in s.entries.toList()) if (RoomParts.isRoomKey(k) && k !in local && cur.data != null) {
             s[k] = SyncDoc.Section(maxOf(now, cur.v + 1), null); changed = true      // комнату удалили
         }
         if (changed) { saveDoc(SyncDoc(s)); markChanged() }
@@ -190,13 +202,17 @@ class SyncManager(private val app: BabymonApp) {
             c = c.copy(roomName = j.optString("room", c.roomName),
                 mode = runCatching { Mode.valueOf(j.optString("mode")) }.getOrDefault(c.mode))
         }
-        val rooms = merged.sections.filter { it.key.startsWith("room:") && it.value.data != null }.mapNotNull { (k, sec) ->
+        val rooms = merged.sections.filter { it.key.startsWith(RoomParts.ROOM) && it.value.data != null }.mapNotNull { (k, sec) ->
             val j = runCatching { JSONObject(sec.data!!) }.getOrNull() ?: return@mapNotNull null
-            fun g(n: String) = GridMask.decode(j.optString(n))?.resample(GridMask.COLS, GridMask.ROWS) ?: GridMask()
-            val fa = j.optJSONArray("fp")
-            ConfigStore.Room(k.removePrefix("room:"), g("zones"), g("ignore"),
+            val name = k.removePrefix(RoomParts.ROOM)
+            // часть со своей меткой времени, если есть; нет (комната со старой версии) — из общей записи
+            fun part(prefix: String) = merged.sections[prefix + name]?.data?.let { runCatching { JSONObject(it) }.getOrNull() } ?: j
+            val zj = part(RoomParts.ZONES)
+            fun g(n: String) = GridMask.decode(zj.optString(n))?.resample(GridMask.COLS, GridMask.ROWS) ?: GridMask()
+            val fa = part(RoomParts.FP).optJSONArray("fp")
+            ConfigStore.Room(name, g("zones"), g("ignore"),
                 if (fa == null) emptyList() else (0 until fa.length()).mapNotNull { SceneFingerprint.decode(fa.getString(it)) }, g("danger"),
-                ConfigStore.viewsFromJson(j.optJSONObject("views")))
+                ConfigStore.viewsFromJson(part(RoomParts.VIEWS).optJSONObject("views")))
         }
         if (rooms.isEmpty()) return                                  // хотя бы одна комната должна остаться
         val cur = rooms.firstOrNull { it.name == c.roomName } ?: rooms.first()
@@ -257,7 +273,7 @@ class SyncManager(private val app: BabymonApp) {
             peers.removeAll { it.id == p.id }; peers.add(p); savePeers()
             // всё своё — «старее» любого чужого: при первом обмене победят настройки того устройства
             val local = localSections()
-            saveDoc(SyncDoc(local.mapValues { (k, d) -> SyncDoc.Section(0, if (k.startsWith("room:")) null else d) }))
+            saveDoc(SyncDoc(local.mapValues { (k, d) -> SyncDoc.Section(0, if (RoomParts.isRoomKey(k)) null else d) }))
         }.get()
         if (!syncWith(p)) "Связь установлена, но обмен не удался — повторю автоматически" else null
     }.getOrElse { "Не удалось связаться с «${f.name}»: ${it.message}" }
