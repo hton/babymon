@@ -41,4 +41,22 @@ class CameraWatchTest {
         for (t in 5000L..20_000L step 1000) w.tick(t)
         assertEquals(listOf<CameraWatch.Event>(CameraWatch.Event.Offline(5000, false)), ev)
     }
+
+    @Test fun streamStallWhileCameraAnswersIsQuietUntil30s() {
+        val ev = ArrayList<CameraWatch.Event>()
+        var up = true
+        val w = CameraWatch(probe = { up }) { ev.add(it) }
+        w.start(0); w.onFrame(1000)
+        for (t in 2000L..20_000L step 2000) w.tick(t)                   // 19 с без кадров, камера отвечает
+        assertEquals(listOf<CameraWatch.Event>(CameraWatch.Event.Stall(1000)), ev)
+        w.onFrame(21_000)                                                // переподключились — тишина
+        assertEquals(listOf<CameraWatch.Event>(CameraWatch.Event.Stall(1000), CameraWatch.Event.Gap(20_000)), ev)
+        ev.clear()
+        for (t in 22_000L..52_000L step 2000) w.tick(t)                 // поток мёртв, камера в сети: через 30 с — сообщение
+        assertEquals(listOf(CameraWatch.Event.Stall(21_000), CameraWatch.Event.Offline(21_000, false, reachable = true)), ev)
+        ev.clear(); up = false
+        w.onFrame(53_000)
+        for (t in 54_000L..64_000L step 2000) w.tick(t)                 // камера пропала совсем — сразу на 10 с
+        assertEquals(CameraWatch.Event.Offline(53_000, false, reachable = false), ev.last())
+    }
 }

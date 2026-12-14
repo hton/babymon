@@ -316,4 +316,31 @@ class CoreTest {
             (img[i] + gauss).toInt().coerceIn(0, 255).toByte()
         }
     }
+
+    @Test fun adultSuppressionIsTenSecondsInSleep() {
+        // старое сохранённое 60 с и значение с телефона старой версии — всё равно 10 с; выключено — 0
+        assertEquals(Config.ADULT_SUPPRESS_SEC, Config(suppressIfAdultSec = 60.0).effective().suppressIfAdultSec, 0.0)
+        assertEquals(0.0, Config(suppressIfAdultSec = 0.0).effective().suppressIfAdultSec, 0.0)
+        val ev = Evidence(30.0, 20.0)
+        ev.add(100.0, babySeen = false, adultSeen = true)
+        assertFalse(ev.decide(109.0, Config.ADULT_SUPPRESS_SEC).first)
+        assertTrue(ev.decide(111.0, Config.ADULT_SUPPRESS_SEC).first)
+    }
+
+    @Test fun trackerForgetsMotionThatWasAdult() {
+        val t = ActivityTracker(30.0, 8.0, 0.002f)
+        var ts = 0.0
+        while (ts <= 10.0) { t.update(ts, 0.01f); ts += 0.5 }      // 10 с «движения малыша»
+        assertEquals(10.0, t.activeSeconds, 1e-6)
+        t.forget(7.0)                                              // с 7 с это был взрослый
+        assertEquals(7.0, t.activeSeconds, 1e-6)
+        t.update(10.5, 0.01f)
+        assertEquals(7.5, t.activeSeconds, 1e-6)
+    }
+
+    @Test fun sleepModeHoldsAdultLongerWithMargin() {
+        val e = Config().effective()
+        assertTrue(e.holdSec >= 6.0)
+        assertTrue(e.margin >= 0.25f)
+    }
 }

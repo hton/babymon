@@ -217,7 +217,7 @@ class SettingsActivity : Activity() {
             draft = draft.copy(maxBlobRatio = (it / 100).toFloat())
         })
         col.addView(Ui.toggle(this, "Не уведомлять, если в комнате взрослый", draft.suppressIfAdultSec > 0) {
-            draft = draft.copy(suppressIfAdultSec = if (it) 60.0 else 0.0)
+            draft = draft.copy(suppressIfAdultSec = if (it) Config.ADULT_SUPPRESS_SEC else 0.0)
         })
         col.addView(Ui.title(this, "Зона сна (жёлтая)"))
         col.addView(Ui.hint(this, "Где малыш спит: кроватка, люлька, коврик. Пустая зона — весь кадр."))

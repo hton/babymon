@@ -29,6 +29,13 @@ class ActivityTracker(
     val awake get() = activeSeconds >= activeSec
 
     fun reset() { ts.clear(); act.clear(); sum = 0.0 }
+
+    /** Не считать движение с момента since: оно оказалось движением взрослого (нейросеть нашла его с опозданием). */
+    fun forget(since: Double) {
+        val i = ts.indexOfFirst { it > since }   // кадр в момент since нёс движение до него
+        if (i < 0) return
+        for (k in i until act.size) { sum -= act[k]; act[k] = 0.0 }
+    }
 }
 
 /** Что видела YOLO за окно; решение об уведомлении. Порт babymon/policy.py. */

@@ -108,7 +108,7 @@ class SettingsDialog(private val owner: MainWindow, private val appUi: AppUi) : 
             draft = draft.copy(pixelRatio = (0.0066 - 0.0006 * it).toFloat())
         }
         p.spin("Малыш занимает в кадре не больше, %", draft.maxBlobRatio * 100.0, 1.0, 20.0, 1.0) { draft = draft.copy(maxBlobRatio = (it / 100).toFloat()) }
-        p.check("Не уведомлять, если в комнате взрослый", draft.suppressIfAdultSec > 0) { draft = draft.copy(suppressIfAdultSec = if (it) 60.0 else 0.0) }
+        p.check("Не уведомлять, если в комнате взрослый", draft.suppressIfAdultSec > 0) { draft = draft.copy(suppressIfAdultSec = if (it) Config.ADULT_SUPPRESS_SEC else 0.0) }
         p.add(JButton("Отметить зону сна…").apply { addActionListener { dispose(); owner.openZonesFor(0) } })
         p.add(JButton("Включить режим «Сон»").apply { addActionListener { app.setMode(Mode.SLEEP); draft = draft.copy(mode = Mode.SLEEP); appUi.refresh() } })
     }

@@ -65,6 +65,10 @@ class Monitor(val cfg: Config, private val listener: Listener) {
     fun markDetectionStarted(ts: Double) { lastDetTs = ts }
 
     private var lastDetDoneTs = -1e9
+    /** Время последнего обработанного кадра: ответ нейросети приходит позже кадра, на котором она работала. */
+    @Volatile private var lastFrameTs = -1e9
+    /** Нашли взрослого — с этого момента движение было его (применяется в потоке анализа). */
+    @Volatile private var forgetSince = Double.NaN
     private var waitingSince = -1e9
 
     fun onDetections(ts: Double, dets: List<Detection>, frameW: Int, frameH: Int, mw: Int, mh: Int) {
@@ -73,7 +77,9 @@ class Monitor(val cfg: Config, private val listener: Listener) {
         val o = splitDetections(dets, frameW, frameH, attributor.zonesMask, mw, mh, attributor.zonesDefined,
             cfg.animalClasses, cfg.adultMinHeight)
         lastObjects = o
-        attributor.update(ts, o, frameW, frameH)
+        // рамка живёт holdSec от прихода ответа, а не от кадра (нейросеть думает 1,5–2 с)
+        attributor.update(maxOf(ts, lastFrameTs), o, frameW, frameH)
+        if (o.adults.isNotEmpty()) forgetSince = ts - ADULT_LOOKBACK_SEC
         evidence.add(ts, o.babies.isNotEmpty(), o.adults.isNotEmpty())
         synchronized(stats) {
             stats.detections++
@@ -115,8 +121,11 @@ class Monitor(val cfg: Config, private val listener: Listener) {
             listener.onInfo("Резкая смена кадра (${(m.globalRatio * 100).toInt()}%): свет, ИК или кто-то у камеры")
         }
         anyMotion = motionNearZones(m.fg, gw, gh) >= cfg.minBlobPx
+        lastFrameTs = ts
         val a = attributor.attribute(ts, m.fg, gw, gh)
         tracker.update(ts, a.babyRatio)
+        val f = forgetSince
+        if (!f.isNaN()) { forgetSince = Double.NaN; tracker.forget(f) }
         synchronized(stats) {
             stats.frames++
             if (a.babyRatio >= cfg.pixelRatio) stats.babyFrames++
@@ -173,5 +182,7 @@ class Monitor(val cfg: Config, private val listener: Listener) {
     companion object {
         const val ADULT_CRY_SEC = 20.0
         const val MAX_WAIT_SEC = 5.0
+        /** Найденный взрослый: его движение снимаем со счёта малыша с кадра проверки минус столько секунд. */
+        const val ADULT_LOOKBACK_SEC = 1.0
     }
 }

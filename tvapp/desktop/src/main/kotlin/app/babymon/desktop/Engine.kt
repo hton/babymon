@@ -67,7 +67,9 @@ class Engine(private val app: AppState) : Monitor.Listener, PtzController.Host {
     @Volatile var cfg: Config = Config(); private set
     @Volatile var camera: CameraSource? = null; private set
     private var yolo: YoloDetector? = null
-    private val camWatch = CameraWatch(onEvent = ::onCameraEvent)
+    private val camWatch = CameraWatch(probe = { CameraWatch.tcpReachable(cfg.cameraHost, cfg.cameraPort) }, onEvent = ::onCameraEvent)
+    /** Проверка камеры по сети ждёт ответа до 1,5 с — в своём потоке, не в потоке интерфейса. */
+    private val watchExec = java.util.concurrent.Executors.newSingleThreadExecutor { r -> Thread(r, "camera-watch").apply { isDaemon = true } }
     val listener = Listener()
 
     // ---------------- звук ----------------
@@ -252,7 +254,7 @@ class Engine(private val app: AppState) : Monitor.Listener, PtzController.Host {
     }
 
     private fun cameraTick() {
-        if (cfg.cameraUser.isNotEmpty() && cfg.cameraHost.isNotEmpty()) camWatch.tick(monoMs())
+        if (cfg.cameraUser.isNotEmpty() && cfg.cameraHost.isNotEmpty()) { val now = monoMs(); watchExec.execute { guard { camWatch.tick(now) } } }
         status.sound = soundStatus()
         val micOff = cry?.micOff == true
         if (micOff && !micOffNotified && cfg.cryDetect) {
@@ -270,15 +272,19 @@ class Engine(private val app: AppState) : Monitor.Listener, PtzController.Host {
         when (e) {
             is CameraWatch.Event.Offline -> {
                 val mins = (monoMs() - e.since) / 60_000
-                val text = if (!e.reminder) "⚠️ Камера недоступна с ${clockAt(e.since)}. Наблюдение приостановлено — жду, когда она снова появится в сети."
+                val text = if (!e.reminder && e.reachable)
+                    "⚠️ Видео с камеры не идёт с ${clockAt(e.since)}: камера в сети, но картинку не отдаёт. Наблюдение приостановлено — " +
+                        "переподключаюсь. Если не пройдёт — перезапустите камеру (выключить и включить питание)."
+                else if (!e.reminder) "⚠️ Камера недоступна с ${clockAt(e.since)}. Наблюдение приостановлено — жду, когда она снова появится в сети."
                     else "⚠️ Камера всё ещё недоступна ($mins мин, с ${clockAt(e.since)}). Наблюдение не ведётся."
-                status.cameraNotice = "⚠ Камера недоступна с ${clockAt(e.since)} — жду связи"
+                status.cameraNotice = if (e.reachable) "⚠ Видео не идёт с ${clockAt(e.since)} — переподключаюсь" else "⚠ Камера недоступна с ${clockAt(e.since)} — жду связи"
                 if (cfg.monitorOn) notifyUser(text, urgent = true)
             }
             is CameraWatch.Event.Back -> {
                 status.cameraNotice = ""
                 if (cfg.monitorOn) notifyUser("✅ Камера снова на связи (не было ${formatDuration(e.downMs)}). Наблюдение продолжается.")
             }
+            is CameraWatch.Event.Stall -> Logger.w(TAG, "кадров нет, но камера отвечает по сети — завис поток, переподключаюсь (без уведомления)")
             is CameraWatch.Event.Gap -> Unit
         }
     }

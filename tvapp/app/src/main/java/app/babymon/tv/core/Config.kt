@@ -97,7 +97,12 @@ data class Config(
      * а пороги — короткими: реагировать надо за секунды, а не ждать, пока малыш «проснётся».
      */
     fun effective(): Config = when (mode) {
-        Mode.SLEEP -> this
+        // «Не уведомлять, если в комнате взрослый» — флаг: время всегда ADULT_SUPPRESS_SEC
+        // (раньше сохранялось 60 с — одна ложная находка, например кот, глушила уведомления на минуту)
+        // рамку взрослого помним 6 с и с запасом 25%: нейросеть видит его не на каждой проверке (сидит, лежит, наклонился),
+        // а между проверками его движение иначе засчитывается малышу
+        Mode.SLEEP -> copy(suppressIfAdultSec = if (suppressIfAdultSec > 0) ADULT_SUPPRESS_SEC else 0.0,
+            holdSec = maxOf(holdSec, 6.0), margin = maxOf(margin, 0.25f))
         Mode.SAFE -> copy(zones = danger, activeSec = safeActiveSec, windowSec = safeWindowSec,
             cooldownSec = safeCooldownSec, detectIntervalSec = minOf(detectIntervalSec, safeDetectIntervalSec),
             suppressIfAdultSec = safeSuppressIfAdultSec,
@@ -107,6 +112,8 @@ data class Config(
     }
 
     companion object {
+        /** Сколько секунд после последней находки взрослого малыш считается под присмотром (режим «Сон»). */
+        const val ADULT_SUPPRESS_SEC = 10.0
         fun poly(vararg xy: Float): Polygon = xy.toList().chunked(2).map { Pt(it[0], it[1]) }
 
         val DEFAULT_ZONES = listOf(
