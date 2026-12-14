@@ -98,6 +98,21 @@ class PtzLeaderTest {
     }
 }
 
+class PtzLeaderStartupTest {
+    @Test fun notLeaderUntilBeaconsHeard() {
+        val L = PtzLeader
+        L.reset(); L.myId = "mac1"; L.myKind = "mac"
+        L.started(now = 1_000)
+        assertFalse(L.isLeader("cam", now = 5_000))                 // 4 с после запуска — ещё слушаем
+        assertEquals(12_000L, L.startupLeftMs(now = 4_000))
+        L.heard("tv1", "tv", "cam", now = 6_000)                    // приставка объявилась
+        assertFalse(L.isLeader("cam", now = 17_000))                // главная — приставка
+        L.reset(); L.myId = "mac1"; L.myKind = "mac"; L.started(now = 1_000)
+        assertTrue(L.isLeader("cam", now = 16_000))                 // одна в сети — главная после 15 с
+        L.reset()
+    }
+}
+
 class SyncStatusTest {
     private val min = 60_000L
     private val now = 1_800_000_000_000L

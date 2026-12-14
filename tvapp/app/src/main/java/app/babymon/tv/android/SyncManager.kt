@@ -78,7 +78,7 @@ class SyncManager(private val app: BabymonApp) {
     @Volatile var onPaired: ((String) -> Unit)? = null
 
     fun start() {
-        PtzLeader.myId = myId; PtzLeader.myKind = Platform.pick("tv", "phone")
+        PtzLeader.myId = myId; PtzLeader.myKind = Platform.pick("tv", "phone"); PtzLeader.started()
         loadPeers()
         exec.execute {
             runCatching { snapshot() }.onFailure { Log.e(TAG, "snapshot", it) }

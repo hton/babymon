@@ -31,11 +31,14 @@ class PtzController(private val host: Host, threads: java.util.concurrent.Thread
         fun runOnMain(delayMs: Long = 0, r: () -> Unit)
         /** Это устройство само поворачивает камеру (из видеонянь в сети — главное), см. [PtzLeader]. */
         fun ptzLeader(): Boolean = PtzLeader.isLeader(cfg().cameraHost)
+        /** Сколько ещё после запуска слушаем, кто в сети главный (до этого сами не поворачиваем). */
+        fun ptzStartupLeftMs(): Long = PtzLeader.startupLeftMs()
     }
 
     /** Было ли устройство главным в прошлый раз — чтобы сообщить о смене один раз. */
     @Volatile private var wasLeader: Boolean? = null
     private fun leader(): Boolean {
+        if (host.ptzStartupLeftMs() > 0) return false      // ещё слушаем маяки — решать рано
         val l = host.ptzLeader()
         if (wasLeader != l) {
             wasLeader = l
@@ -117,9 +120,13 @@ class PtzController(private val host: Host, threads: java.util.concurrent.Thread
         done?.let { host.runOnMain { it(r) } }
     }
 
-    private fun request(why: String, search: Boolean = false) = exec.execute {
+    private fun request(why: String, search: Boolean = false): Unit = exec.execute {
         val c = host.cfg()
-        if (!c.ptzAuto || c.cameraUser.isEmpty() || !leader()) return@execute
+        if (!c.ptzAuto || c.cameraUser.isEmpty()) return@execute
+        // только запустились: сначала услышим, кто в сети главный, потом решим (поворот не теряем)
+        val wait = host.ptzStartupLeftMs()
+        if (wait > 0) { host.runOnMain(wait + 500) { request(why, search) }; return@execute }
+        if (!leader()) return@execute
         val t = host.target() ?: return@execute
         val p = read(c) ?: return@execute
         if (atTarget(p, t) && !search) return@execute

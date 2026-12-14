@@ -71,7 +71,7 @@ class SyncManager(private val app: AppState, private val prefs: Prefs) {
     @Volatile var onPaired: ((String) -> Unit)? = null
 
     fun start() {
-        PtzLeader.myId = myId; PtzLeader.myKind = "mac"
+        PtzLeader.myId = myId; PtzLeader.myKind = "mac"; PtzLeader.started()
         loadPeers()
         exec.execute {
             runCatching { snapshot() }.onFailure { Logger.e(TAG, "snapshot", it) }
