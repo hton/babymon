@@ -115,7 +115,8 @@ class BabymonApp : Application() {
      * месте), они заменяются.
      */
     @Synchronized
-    fun switchRoom(name: String, manual: Boolean = true) {
+    /** viewConfirmed — комнату нашли по эталону поворота (вид точно её): не перепроверять по отпечаткам сразу. */
+    fun switchRoom(name: String, manual: Boolean = true, viewConfirmed: Boolean = false) {
         val rooms = rooms()
         val cur = rooms.indexOfFirst { it.name == config.roomName }
         if (cur >= 0) rooms[cur] = rooms[cur].copy(zones = config.zones, ignore = config.ignore, danger = config.danger)   // ничего не потерять
@@ -141,7 +142,7 @@ class BabymonApp : Application() {
         }
         store.saveRooms(rooms)
         val r = rooms[i]
-        skipRoomCheckOnce = manual
+        skipRoomCheckOnce = manual || viewConfirmed
         updateConfig(config.copy(roomName = r.name, zones = r.zones, ignore = r.ignore, danger = r.danger))
     }
 

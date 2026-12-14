@@ -291,6 +291,8 @@ class Engine(private val app: AppState) : Monitor.Listener, PtzController.Host {
     // ---------------- поворотная камера ----------------
     override fun cfg(): Config = cfg
     override fun target(): CamView? = app.rooms().firstOrNull { it.name == cfg.roomName }?.views?.get(cfg.mode.name)
+    override fun otherRooms(): List<Pair<String, CamView>> =
+        app.rooms().filter { it.name != cfg.roomName }.mapNotNull { r -> r.views[cfg.mode.name]?.let { r.name to it } }
     override fun setFastFrames(fast: Boolean) { camera?.analysisIntervalMs = if (fast) 100L else (1000 / cfg.analysisFps).toLong() }
     override fun info(msg: String) { Logger.i(PtzController.TAG, msg); status.lastInfo = msg }
     override fun runOnMain(delayMs: Long, r: () -> Unit) { runCatching { main.schedule({ guard(r) }, delayMs, TimeUnit.MILLISECONDS) } }
@@ -314,20 +316,29 @@ class Engine(private val app: AppState) : Monitor.Listener, PtzController.Host {
         }
     }
 
-    override fun onAligned(found: CamView?, moved: Boolean, searched: Boolean) {
-        val room = cfg.roomName; val mode = cfg.mode
+    override fun onAligned(found: CamView?, moved: Boolean, searched: Boolean, room: String?) {
+        val current = cfg.roomName; val mode = cfg.mode
+        val other = room != null && room != current      // обзор нашёл вид другой комнаты — камеру перенесли туда
+        val room = room ?: current
         if (moved) analysis.execute { monitor?.onStreamGap(monoMs() / 1000.0) }
         if (found != null) {
             val done = CountDownLatch(1)
             main.execute { try { app.updateCamView(room, mode.name, found) } finally { done.countDown() } }
+            if (other) main.execute { app.switchRoom(room, manual = false, viewConfirmed = true) }
             done.await(3, TimeUnit.SECONDS)
             // вид совпал с эталоном — камера на месте: когда кадр успокоится, запомнить вид комнаты, если он не узнаётся
             Thread { Thread.sleep(20_000); main.execute { if (cfg.roomName == room) app.confirmView(room) } }.apply { isDaemon = true }.start()
         }
         when {
+            searched && found != null && other -> { status.roomNotice = ""; notifyUser("📷 Камера в комнате «$room» — нашёл её вид, зоны подставлены автоматически.") }
             searched && found != null -> { status.roomNotice = ""; notifyUser("📷 Камеру сдвигали — нашёл вид комнаты «$room» и повернул камеру обратно.") }
-            searched -> notifyUser("📷 Не нашёл вид комнаты «$room» обзором по кругу — камеру перенесли? " +
-                "Поверните её и сохраните зоны заново (кнопка «Зоны»).")
+            searched -> {
+                // ни одна из комнат не нашлась — пусть человек скажет, где камера
+                status.roomNotice = "📷 Камера в незнакомом месте — выберите комнату (кнопка «Комната»)"
+                status.newPlaceId++
+                notifyUser("📷 Обзором по кругу не нашёл ни одну из комнат. Выберите, где камера: кнопка «Комната» — " +
+                    "существующая комната или «Новая комната». Пока действуют зоны «$current».")
+            }
             moved -> info("📷 Камера повёрнута в положение режима «${mode.title}»")
         }
     }

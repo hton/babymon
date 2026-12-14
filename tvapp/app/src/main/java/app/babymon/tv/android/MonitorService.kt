@@ -364,6 +364,8 @@ class MonitorService : Service(), Monitor.Listener, PtzController.Host {
     override fun cfg(): app.babymon.tv.core.Config = cfg
     override fun target(): app.babymon.tv.core.CamView? =
         BabymonApp.of(this).rooms().firstOrNull { it.name == cfg.roomName }?.views?.get(cfg.mode.name)
+    override fun otherRooms(): List<Pair<String, app.babymon.tv.core.CamView>> =
+        BabymonApp.of(this).rooms().filter { it.name != cfg.roomName }.mapNotNull { r -> r.views[cfg.mode.name]?.let { r.name to it } }
     override fun setFastFrames(fast: Boolean) { gl?.minIntervalMs = if (fast) 100L else (1000 / cfg.analysisFps).toLong() }
     override fun info(msg: String) { Log.i(PtzController.TAG, msg); status.lastInfo = msg }
 
@@ -391,22 +393,31 @@ class MonitorService : Service(), Monitor.Listener, PtzController.Host {
         }
     }
 
-    override fun onAligned(found: app.babymon.tv.core.CamView?, moved: Boolean, searched: Boolean) {
-        val room = cfg.roomName; val mode = cfg.mode
+    override fun onAligned(found: app.babymon.tv.core.CamView?, moved: Boolean, searched: Boolean, room: String?) {
+        val current = cfg.roomName; val mode = cfg.mode
+        val other = room != null && room != current      // обзор нашёл вид другой комнаты — камеру перенесли туда
+        val room = room ?: current
         // после поворота фон другой: анализ начинаем заново (как после перерыва в кадрах)
         if (moved) analysis.execute { monitor?.onStreamGap(SystemClock.elapsedRealtime() / 1000.0) }
         // уточнённое положение сохраняем до следующего опроса (иначе он сочтёт камеру «не на месте» и повернёт снова)
         if (found != null) {
             val done = java.util.concurrent.CountDownLatch(1)
             main.post { try { BabymonApp.of(this).updateCamView(room, mode.name, found) } finally { done.countDown() } }
+            if (other) main.post { BabymonApp.of(this).switchRoom(room, manual = false, viewConfirmed = true) }
             done.await(3, java.util.concurrent.TimeUnit.SECONDS)
             // вид совпал с эталоном — камера на месте: когда кадр успокоится, запомнить вид комнаты, если он не узнаётся
             main.postDelayed({ if (cfg.roomName == room) BabymonApp.of(this).confirmView(room) }, 20_000)
         }
         when {
+            searched && found != null && other -> { status.roomNotice = ""; notifyUser("📷 Камера в комнате «$room» — нашёл её вид, зоны подставлены автоматически.") }
             searched && found != null -> { status.roomNotice = ""; notifyUser("📷 Камеру сдвигали — нашёл вид комнаты «$room» и повернул камеру обратно.") }
-            searched -> notifyUser("📷 Не нашёл вид комнаты «$room» обзором по кругу — камеру перенесли? " +
-                "Поверните её и сохраните зоны заново (кнопка «Зоны»).")
+            searched -> {
+                // ни одна из комнат не нашлась — пусть человек скажет, где камера
+                status.roomNotice = "📷 Камера в незнакомом месте — выберите комнату (кнопка «Комната»)"
+                status.newPlaceId++
+                notifyUser("📷 Обзором по кругу не нашёл ни одну из комнат. ${Platform.pick("На телевизоре", "В приложении")} выберите, где камера: " +
+                    "кнопка «Комната» — существующая комната или «Новая комната». Пока действуют зоны «$current».")
+            }
             moved -> info("📷 Камера повёрнута в положение режима «${mode.title}»")
         }
     }

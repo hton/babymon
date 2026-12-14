@@ -7,15 +7,20 @@ import kotlin.math.abs
 /**
  * Поворотная камера: у каждой комнаты и режима своё положение (сохраняется вместе с зонами, с эталонным видом).
  * Камеру возвращаем в него: при смене режима/комнаты, после перезагрузки камеры, когда её повернули в Tapo
- * и оставили (2 мин без движения). Встала, а вид не тот (камеру переставили) — быстрый обзор по кругу:
- * сравниваем кадры с эталоном на ходу, на совпадении останавливаемся и доворачиваем по сдвигу картинки.
+ * и оставили (2 мин без движения). Встала, а вид не тот (камеру переставили или перенесли в другую комнату) —
+ * быстрый обзор по кругу: сравниваем кадры на ходу с эталонами ВСЕХ комнат, на лучшем совпадении останавливаемся
+ * и доворачиваем по сдвигу картинки. Координаты поворота — только первая попытка: после переноса камеры
+ * (основание стоит иначе) те же числа дают другой вид, поэтому комнату и положение ищем по картинке.
  * На время поворота анализ на паузе, кадры берём чаще (сравнение лёгкое, без нейросети).
  */
 class PtzController(private val host: Host, threads: java.util.concurrent.ThreadFactory = java.util.concurrent.Executors.defaultThreadFactory()) {
     interface Host {
         fun cfg(): Config
         fun target(): CamView?
-        fun onAligned(found: CamView?, moved: Boolean, searched: Boolean)
+        /** room — комната, чей вид нашёлся обзором, если не текущая (камеру перенесли туда); null — текущая. */
+        fun onAligned(found: CamView?, moved: Boolean, searched: Boolean, room: String? = null)
+        /** Сохранённые положения других комнат для нынешнего режима — их виды тоже ищем при обзоре. */
+        fun otherRooms(): List<Pair<String, CamView>> = emptyList()
         fun setFastFrames(fast: Boolean)
         fun info(msg: String)
         fun roomMatches(): Boolean
@@ -171,8 +176,10 @@ class PtzController(private val host: Host, threads: java.util.concurrent.Thread
             // эталон для нынешнего света; его нет — встаём по координатам (вид запомним, когда комната узнается)
             val colorful = frame.get()?.third ?: true
             val ref = t.ref(colorful)
-            if (ref == null) { finish(null, moved, false); return "камера повёрнута (эталона для ${if (colorful) "дня" else "ночи"} пока нет)" }
-            refine(o, ref, t.x, t.y, t)?.let {
+            // эталоны других комнат для нынешнего света: камеру могли перенести в одну из них
+            val others = host.otherRooms().mapNotNull { (room, v) -> v.ref(colorful)?.let { Candidate(room, it, v) } }
+            if (ref == null && others.isEmpty()) { finish(null, moved, false); return "камера повёрнута (эталона для ${if (colorful) "дня" else "ночи"} пока нет)" }
+            if (ref != null) refine(o, ref, t.x, t.y, t)?.let {
                 // без обзора сохранённое положение только подправляем (мелкая неточность возврата), не переносим
                 val keep = abs(it.x - t.x) <= 0.03f && abs(it.y - t.y) <= 0.06f
                 finish(if (keep) it else null, true, false); return "камера в положении режима (${sec(t0)})"
@@ -181,8 +188,13 @@ class PtzController(private val host: Host, threads: java.util.concurrent.Thread
             if (!force && monoMs() - lastSearchAt < 10 * 60_000L) {
                 finish(null, moved, false); return "вид не совпадает с сохранённым"
             }
-            val found = search(o, ref, t.y, t)
-            if (found != null) { lastSearchAt = -1_000_000L; finish(found, true, true); return "нашёл вид комнаты за ${sec(t0)} и повернул камеру" }
+            val found = search(o, listOfNotNull(ref?.let { Candidate(null, it, t) }) + others, t.y)
+            if (found != null) {
+                lastSearchAt = -1_000_000L
+                finish(found.second, true, true, found.first)
+                return if (found.first == null) "нашёл вид комнаты за ${sec(t0)} и повернул камеру"
+                else "камера в комнате «${found.first}» — нашёл её вид за ${sec(t0)}"
+            }
             lastSearchAt = monoMs()      // не нашёл: следующий автоматический обзор не раньше чем через 10 мин
             o.moveTo(start.first, start.second); waitStill(o, start.first, start.second)
             moved = true
@@ -200,10 +212,13 @@ class PtzController(private val host: Host, threads: java.util.concurrent.Thread
         }
     }
 
-    private fun finish(found: CamView?, moved: Boolean, searched: Boolean) {
+    private fun finish(found: CamView?, moved: Boolean, searched: Boolean, room: String? = null) {
         busy = false; host.setFastFrames(false)
-        host.onAligned(found, moved, searched)
+        host.onAligned(found, moved, searched, room)
     }
+
+    /** Что ищем обзором: эталон вида комнаты (room == null — текущая) и её сохранённое положение. */
+    private class Candidate(val room: String?, val ref: ByteArray, val view: CamView)
 
     private fun sec(t0: Long) = "${(monoMs() - t0 + 500) / 1000} с"
 
@@ -322,7 +337,7 @@ class PtzController(private val host: Host, threads: java.util.concurrent.Thread
      * каждого прохода: когда картинка тронулась). После первого совпадения ещё несколько кадров ищем лучшее
      * (ближе к центру — точнее), по нему останавливаемся, доворачиваем и проверяем.
      */
-    private fun search(o: Onvif, ref: ByteArray, y: Float, t0view: CamView): CamView? {
+    private fun search(o: Onvif, cands: List<Candidate>, y: Float): Pair<String?, CamView>? {
         val p0 = o.position() ?: return null
         val ends = if (p0.first >= 0) listOf(1f, -1f) else listOf(-1f, 1f)
         for (end in ends) {
@@ -333,6 +348,7 @@ class PtzController(private val host: Host, threads: java.util.concurrent.Thread
             var lag = -1L
             var lastFrameT = still?.first ?: 0L
             var best: Pair<Float, Float>? = null          // (совпадение, где смотрит эталон)
+            var bestCand: Candidate? = null
             var bestAt = 0L
             var stopped = 0
             val until = legStart + 20_000
@@ -349,11 +365,11 @@ class PtzController(private val host: Host, threads: java.util.concurrent.Thread
                         // задержка видео: первый кадр, где картинка тронулась
                         if (still == null || ViewAlign.same(still.second, f.second) < 0.9f) { lag = f.first - legStart; lagMs = lag }
                     }
-                    if (lag >= 0) {
-                        val m = ViewAlign.match(ref, f.second, maxDx = 0.5f, maxDy = 0.35f)
+                    if (lag >= 0) for (c in cands) {
+                        val m = ViewAlign.match(c.ref, f.second, maxDx = 0.5f, maxDy = 0.35f)
                         if (m.good && (best == null || m.score > best.first)) {
                             best = m.score to (at(track, f.first - lag) + m.panFix)
-                            bestTilt = (y + m.tiltFix).coerceIn(-1f, 1f); bestAt = f.first
+                            bestTilt = (y + m.tiltFix).coerceIn(-1f, 1f); bestAt = f.first; bestCand = c
                         }
                     }
                 }
@@ -363,11 +379,13 @@ class PtzController(private val host: Host, threads: java.util.concurrent.Thread
                 Thread.sleep(80)
             }
             val b = best ?: continue
+            val c = bestCand!!
             o.stop()
             val x = b.second.coerceIn(-1f, 1f)
-            Logger.i(TAG, "обзор: лучшее совпадение ${"%.2f".format(b.first)} → ${"%.3f".format(x)} (задержка видео $lag мс)")
+            Logger.i(TAG, "обзор: лучшее совпадение ${"%.2f".format(b.first)} → ${"%.3f".format(x)} (задержка видео $lag мс)" +
+                (c.room?.let { ", вид комнаты «$it»" } ?: ""))
             goTo(o, x, bestTilt)
-            runCatching { refine(o, ref, x, bestTilt, t0view) }.getOrNull()?.let { return it }
+            runCatching { refine(o, c.ref, x, bestTilt, c.view) }.getOrNull()?.let { return c.room to it }
         }
         return null
     }
