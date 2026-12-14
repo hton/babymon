@@ -573,7 +573,15 @@ class MonitorService : Service(), Monitor.Listener, PtzController.Host {
             Thread({ android.os.Process.setThreadPriority(prio); r.run() }, name)
         }
 
-        fun start(ctx: Context) = ContextCompat.startForegroundService(ctx, Intent(ctx, MonitorService::class.java))
+        /**
+         * Запустить наблюдение. Android 12+ запрещает запуск такой службы, пока приложение «в фоне» — в том числе
+         * в момент создания процесса при запуске с иконки (окна ещё нет). Отказ не роняет приложение:
+         * службу запустит экран приложения, как только появится (MainActivity.onStart), или загрузка устройства.
+         */
+        fun start(ctx: Context): Boolean = runCatching {
+            if (instance == null) ContextCompat.startForegroundService(ctx, Intent(ctx, MonitorService::class.java))
+            true
+        }.getOrElse { Log.w(TAG, "наблюдение пока не запущено (${it.javaClass.simpleName}) — запустит экран приложения"); false }
         fun stop(ctx: Context) = ctx.stopService(Intent(ctx, MonitorService::class.java))
 
         /** RGBA w×h → яркость gw×gh (усреднение блоков). */

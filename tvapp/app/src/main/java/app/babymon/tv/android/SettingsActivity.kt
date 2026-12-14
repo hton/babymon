@@ -144,6 +144,10 @@ class SettingsActivity : Activity() {
         col.addView(Ui.title(this, "Распознавание взрослых и кошек"))
         col.addView(Ui.toggle(this, "Нейросеть: не путать взрослых и кошек с малышом", draft.detectorEnabled) { draft = draft.copy(detectorEnabled = it) })
 
+        col.addView(Ui.title(this, "Версия приложения"))
+        col.addView(Ui.hint(this, "Установлена ${app.babymon.tv.BuildConfig.VERSION_NAME}. Новая версия проверяется при каждом запуске приложения."))
+        col.addView(Ui.button(this, "Проверить обновления") { Updater.checkNow(this) })
+
         col.addView(Ui.title(this, Platform.pick("Нагрузка на приставку", "Нагрузка и батарея")))
         col.addView(Ui.stepper(this, "Анализ кадров в секунду", draft.analysisFps.toDouble(), 1.0, 10.0, 1.0, { "${it.toInt()}" }) {
             draft = draft.copy(analysisFps = it.toFloat())
@@ -265,6 +269,7 @@ class SettingsActivity : Activity() {
 
     override fun onResume() {
         super.onResume()
+        Updater.resume(this)
         if (pairingOpened) { pairingOpened = false; reloadFromConfig() }   // телефон мог прислать токен/пароль
         ui.post(tick)
     }

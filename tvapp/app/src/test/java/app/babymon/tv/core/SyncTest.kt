@@ -58,3 +58,21 @@ class SyncTest {
         assertNull(SyncCrypto.decrypt(SyncCrypto.keyFromCode("123457", salt), SyncCrypto.encrypt(c1, byteArrayOf(1))))
     }
 }
+
+class UpdatesTest {
+    private val json = """[{"tag_name":"b","assets":[
+      {"name":"babymon-tv-0.8.4.apk","uploader":{"login":"x"},"size":100,"download_count":0,"browser_download_url":"https://github.com/hton/babymon/releases/download/b/babymon-tv-0.8.4.apk"},
+      {"name":"babymon-macos-0.10.0.dmg","uploader":{"login":"x"},"size":300,"browser_download_url":"https://github.com/hton/babymon/releases/download/b/babymon-macos-0.10.0.dmg"}]},
+      {"tag_name":"a","assets":[
+      {"name":"babymon-tv-0.8.3.apk","uploader":{"login":"x"},"size":90,"browser_download_url":"https://github.com/hton/babymon/releases/download/a/babymon-tv-0.8.3.apk"},
+      {"name":"babymon-phone-0.8.3.apk","uploader":{"login":"x"},"size":91,"browser_download_url":"https://github.com/hton/babymon/releases/download/a/babymon-phone-0.8.3.apk"},
+      {"name":"babymon-macos-0.9.0.dmg","uploader":{"login":"x"},"size":200,"browser_download_url":"https://github.com/hton/babymon/releases/download/a/babymon-macos-0.9.0.dmg"}]}]"""
+
+    @org.junit.Test fun picksNewestForDevice() {
+        val tv = app.babymon.tv.core.Updates.pick(json, "tv", "apk", "0.8.3")
+        org.junit.Assert.assertEquals("0.8.4", tv?.version); org.junit.Assert.assertEquals(100L, tv?.size)
+        org.junit.Assert.assertNull(app.babymon.tv.core.Updates.pick(json, "phone", "apk", "0.8.3"))       // новее нет
+        org.junit.Assert.assertNull(app.babymon.tv.core.Updates.pick(json, "tv", "apk", "0.8.4"))
+        org.junit.Assert.assertEquals("0.10.0", app.babymon.tv.core.Updates.pick(json, "macos", "dmg", "0.9.1")?.version)  // 0.10 > 0.9
+    }
+}

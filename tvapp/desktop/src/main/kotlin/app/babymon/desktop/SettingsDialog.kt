@@ -92,6 +92,8 @@ class SettingsDialog(private val owner: MainWindow, private val appUi: AppUi) : 
         p.add(JButton("Повернуть в положение режима сейчас").apply {
             addActionListener { appUi.engine.ptz.alignNow { msg -> SwingUtilities.invokeLater { appUi.window.showInfo(msg.replaceFirstChar { it.uppercase() }) } } }
         })
+        p.hint("Версия ${Version.name}. Новая версия проверяется при каждом запуске приложения.")
+        p.add(JButton("Проверить обновления").apply { addActionListener { Updater.checkNow(this@SettingsDialog) } })
         p.check("Нейросеть: не путать взрослых и кошек с малышом", draft.detectorEnabled) { draft = draft.copy(detectorEnabled = it) }
         p.spin("Анализ кадров в секунду", draft.analysisFps.toDouble(), 1.0, 10.0, 1.0) { draft = draft.copy(analysisFps = it.toFloat()) }
         p.hint("2 достаточно для обоих режимов. Больше — чуть быстрее реакция, но выше нагрузка на Mac.")

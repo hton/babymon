@@ -63,6 +63,7 @@ fun main() {
         sync.start()
         awake.update(app.config.monitorOn)
         ui.showWindow()
+        Updater.checkOnStart(ui.window)
         // для проверки сборки: BABYMON_SHOT=файл.png — раз в 5 с снимок главного окна (без прав на запись экрана)
         System.getenv("BABYMON_SHOT")?.takeIf { it.isNotEmpty() }?.let { path ->
             javax.swing.Timer(5000) {

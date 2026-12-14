@@ -35,10 +35,16 @@ class CryDetector(
     @Volatile var pitchHz = 0.0; private set
     /** Сколько секунд «плача» в текущем окне. */
     @Volatile var crySeconds = 0.0; private set
-    /** Сколько секунд подряд звук «цифрово ровный» — камера шлёт тишину (микрофон выключен в Tapo). */
+    /** Сколько секунд подряд звук «цифрово ровный» (точные нули). */
     @Volatile var flatSeconds = 0.0; private set
-    /** Микрофон камеры, судя по звуку, выключен. */
-    val micOff get() = flatSeconds >= 5.0
+    /** С подключения был хоть один настоящий звук — микрофон точно работает. */
+    @Volatile var heardSound = false; private set
+    /**
+     * Микрофон камеры, судя по звуку, выключен: с подключения не было ни одного звука MIC_OFF_SEC подряд.
+     * Tapo в тихой комнате сама глушит шум и шлёт точные нули по 20 с и дольше (замерено), поэтому
+     * короткая или даже долгая тишина после хоть одного звука — это шумоподавление, а не выключенный микрофон.
+     */
+    val micOff get() = !heardSound && flatSeconds >= MIC_OFF_SEC
     /** Секунд звука от начала (часы детектора). */
     val clock get() = t
 
@@ -61,6 +67,7 @@ class CryDetector(
         levelDb = db
         // настоящий микрофон всегда шумит хоть немного; одинаковые отсчёты — камера отдаёт «заглушку»
         flatSeconds = if (db < -100) flatSeconds + frameLen.toDouble() / sampleRate else 0.0
+        if (db >= -100) heardSound = true
         // фон: быстро вниз, медленно вверх (≈ полминуты), чтобы долгий плач не стал «фоном» сразу
         floorDb = if (db < floorDb) floorDb + (db - floorDb) * 0.2 else floorDb + (db - floorDb) * 0.002
         val loud = db > floorDb + LOUD_DB && db > MIN_DBFS
@@ -96,6 +103,8 @@ class CryDetector(
     }
 
     companion object {
+        /** Тишина с самого подключения дольше этого — микрофон выключен (5 мин). */
+        const val MIC_OFF_SEC = 300.0
         const val LOUD_DB = 12.0
         const val MIN_DBFS = -45.0
         const val VOICED = 0.55

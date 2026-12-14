@@ -70,9 +70,19 @@ class CryDetectorTest {
 
     @Test fun micOffDetected() {
         val d = CryDetector(onCry = {})
-        d.process(ShortArray(8000 * 6) { 8 })            // Tapo с выключенным микрофоном: одинаковые отсчёты
+        d.process(ShortArray(8000 * 60) { 8 })           // минута ровных отсчётов — ещё не повод (шумоподавление Tapo)
+        assertTrue(!d.micOff)
+        d.process(ShortArray(8000 * 250) { 8 })          // 5 минут без единого звука с подключения — микрофон выключен
         assertTrue(d.micOff)
         d.process(noise(1.0, 0.003))
+        assertTrue(!d.micOff)
+    }
+
+    @Test fun quietRoomIsNotMicOff() {
+        // замерено на C220: в тихой комнате точные нули по 20 с и дольше между звуками
+        val d = CryDetector(onCry = {})
+        d.process(noise(1.0, 0.003))
+        d.process(ShortArray(8000 * 600))                // 10 минут тишины после звука
         assertTrue(!d.micOff)
     }
 }

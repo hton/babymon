@@ -122,6 +122,7 @@ class MainWindow(private val appUi: AppUi) : JFrame("Видеоняня") {
             addSeparator()
             add(JMenuItem("Проверить уведомление").apply { addActionListener { appUi.testAlert() } })
             add(JMenuItem("Кадры уведомлений…").apply { addActionListener { runCatching { java.awt.Desktop.getDesktop().open(AppDir.alerts) } } })
+            add(JMenuItem("Проверить обновления…").apply { addActionListener { Updater.checkNow(this@MainWindow) } })
             add(JMenuItem("Журнал работы…").apply { addActionListener { runCatching { java.awt.Desktop.getDesktop().open(AppDir.logs) } } })
             addSeparator()
             add(JMenuItem("Закрыть окно (наблюдение продолжится)").apply {

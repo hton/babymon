@@ -291,6 +291,9 @@ class MainActivity : Activity() {
     override fun onStart() {
         super.onStart()
         visible = true
+        MonitorService.start(this)      // окно на экране — теперь Android разрешает запуск службы
+        Updater.resume(this)
+        Updater.checkOnStart(this)
         startPlayer()
         showPanel()
         ui.post(tick)
