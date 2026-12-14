@@ -24,6 +24,19 @@ class PtzController(private val host: Host, threads: java.util.concurrent.Thread
         fun currentThumb(): Pair<ByteArray, Boolean>?
         /** Выполнить в главном потоке приложения (через delayMs). */
         fun runOnMain(delayMs: Long = 0, r: () -> Unit)
+        /** Это устройство само поворачивает камеру (из видеонянь в сети — главное), см. [PtzLeader]. */
+        fun ptzLeader(): Boolean = PtzLeader.isLeader(cfg().cameraHost)
+    }
+
+    /** Было ли устройство главным в прошлый раз — чтобы сообщить о смене один раз. */
+    @Volatile private var wasLeader: Boolean? = null
+    private fun leader(): Boolean {
+        val l = host.ptzLeader()
+        if (wasLeader != l) {
+            wasLeader = l
+            Logger.i(TAG, if (l) "камеру поворачивает это устройство" else "камеру поворачивает другая видеоняня в сети — здесь только по кнопке")
+        }
+        return l
     }
 
     private val exec = Executors.newSingleThreadExecutor(threads)
@@ -61,6 +74,7 @@ class PtzController(private val host: Host, threads: java.util.concurrent.Thread
             lastSeen = p; lastChangeAt = now; return@execute       // камера ещё поворачивается — дождёмся остановки
         }
         val t = host.target() ?: return@execute
+        if (!leader()) return@execute              // поворачивает и запоминает вид другая видеоняня
         if (atTarget(p, t)) { maybeLearn(t, now); return@execute }
         if (!c.ptzAuto || now < holdUntil) return@execute
         // остановку замечаем с опозданием до одного опроса — его и вычитаем
@@ -100,7 +114,7 @@ class PtzController(private val host: Host, threads: java.util.concurrent.Thread
 
     private fun request(why: String, search: Boolean = false) = exec.execute {
         val c = host.cfg()
-        if (!c.ptzAuto || c.cameraUser.isEmpty()) return@execute
+        if (!c.ptzAuto || c.cameraUser.isEmpty() || !leader()) return@execute
         val t = host.target() ?: return@execute
         val p = read(c) ?: return@execute
         if (atTarget(p, t) && !search) return@execute

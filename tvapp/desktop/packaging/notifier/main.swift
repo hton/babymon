@@ -1,17 +1,14 @@
-// Уведомления macOS от имени «Видеоняни» (UNUserNotificationCenter). Лежит внутри Видеоняня.app/Contents/Helpers.
-// Запуск: notify <заголовок> <текст> [sound]. По нажатию на уведомление macOS запускает помощник без аргументов —
-// он открывает основное приложение и выходит.
+// Уведомления macOS от имени «Видеоняни». Лежит внутри Видеоняня.app/Contents/Helpers/Notify.app.
+// Запуск: notify <заголовок> <текст> [sound]. Нажатие на уведомление: macOS запускает помощник
+// без аргументов и сообщает о нажатии — помощник открывает основное приложение и выходит.
+// Способ NSUserNotification: новый (UserNotifications) macOS не разрешает приложениям без подписи разработчика Apple.
 import AppKit
-import UserNotifications
 
-final class Delegate: NSObject, UNUserNotificationCenterDelegate {
-    func userNotificationCenter(_ c: UNUserNotificationCenter, willPresent n: UNNotification,
-                                withCompletionHandler done: @escaping (UNNotificationPresentationOptions) -> Void) {
-        done([.banner, .list, .sound])
-    }
-    func userNotificationCenter(_ c: UNUserNotificationCenter, didReceive r: UNNotificationResponse,
-                                withCompletionHandler done: @escaping () -> Void) {
-        openMainApp(); done()
+final class Delegate: NSObject, NSUserNotificationCenterDelegate {
+    func userNotificationCenter(_ c: NSUserNotificationCenter, shouldPresent n: NSUserNotification) -> Bool { true }
+    func userNotificationCenter(_ c: NSUserNotificationCenter, didActivate n: NSUserNotification) {
+        c.removeDeliveredNotification(n)
+        openMainApp()
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { exit(0) }
     }
 }
@@ -22,22 +19,19 @@ func openMainApp() {
     if main.pathExtension == "app" { NSWorkspace.shared.open(main) }
 }
 
-let center = UNUserNotificationCenter.current()
+let center = NSUserNotificationCenter.default
 let delegate = Delegate()
 center.delegate = delegate
 let args = CommandLine.arguments
 
 if args.count >= 3 {
-    center.requestAuthorization(options: [.alert, .sound]) { ok, _ in
-        guard ok else { exit(2) }
-        let c = UNMutableNotificationContent()
-        c.title = args[1]; c.body = args[2]
-        if args.count >= 4 && args[3] == "sound" { c.sound = .default }
-        center.add(UNNotificationRequest(identifier: UUID().uuidString, content: c, trigger: nil)) { _ in exit(0) }
-    }
-    DispatchQueue.main.asyncAfter(deadline: .now() + 30) { exit(1) }   // не висеть, если macOS не отвечает
+    let n = NSUserNotification()
+    n.title = args[1]; n.informativeText = args[2]
+    if args.count >= 4 && args[3] == "sound" { n.soundName = NSUserNotificationDefaultSoundName }
+    center.deliver(n)
+    DispatchQueue.main.asyncAfter(deadline: .now() + 1) { exit(0) }
 } else {
-    // запущен нажатием на уведомление: ответ придёт делегату; если его нет — просто открыть приложение
+    // запущен нажатием на уведомление: о нажатии сообщат делегату; если не сообщили — просто открыть приложение
     DispatchQueue.main.asyncAfter(deadline: .now() + 3) { openMainApp(); exit(0) }
 }
 NSApplication.shared.setActivationPolicy(.prohibited)

@@ -76,3 +76,22 @@ class UpdatesTest {
         org.junit.Assert.assertEquals("0.10.0", app.babymon.tv.core.Updates.pick(json, "macos", "dmg", "0.9.1")?.version)  // 0.10 > 0.9
     }
 }
+
+class PtzLeaderTest {
+    @org.junit.Test fun oneLeaderPerCamera() {
+        val L = app.babymon.tv.core.PtzLeader
+        L.reset(); L.myId = "m1"; L.myKind = "mac"
+        org.junit.Assert.assertTrue(L.isLeader("cam", 0))                       // один — главный
+        L.heard("p1", "phone", "cam", 0)
+        org.junit.Assert.assertTrue(L.isLeader("cam", 1000))                    // Mac главнее телефона
+        L.heard("t1", "tv", "other", 0)
+        org.junit.Assert.assertTrue(L.isLeader("cam", 1000))                    // приставка с другой камерой не в счёт
+        L.heard("t2", "tv", "cam", 1000)
+        org.junit.Assert.assertFalse(L.isLeader("cam", 2000))                   // приставка главнее
+        org.junit.Assert.assertTrue(L.isLeader("cam", 1000 + L.TIMEOUT_MS + 1)) // приставка пропала — снова Mac
+        L.reset(); L.myId = "b"; L.myKind = "phone"; L.heard("a", "phone", "cam", 0)
+        org.junit.Assert.assertFalse(L.isLeader("cam", 0))                      // два телефона — меньший id
+        L.myId = "0"; org.junit.Assert.assertTrue(L.isLeader("cam", 0))
+        L.reset()
+    }
+}

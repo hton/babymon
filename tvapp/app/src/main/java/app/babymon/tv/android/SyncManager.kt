@@ -1,5 +1,6 @@
 package app.babymon.tv.android
 
+import app.babymon.tv.core.PtzLeader
 import android.content.Context
 import app.babymon.tv.BuildConfig
 import android.net.nsd.NsdManager
@@ -68,6 +69,7 @@ class SyncManager(private val app: BabymonApp) {
     @Volatile var onPaired: ((String) -> Unit)? = null
 
     fun start() {
+        PtzLeader.myId = myId; PtzLeader.myKind = Platform.pick("tv", "phone")
         loadPeers()
         exec.execute {
             runCatching { snapshot() }.onFailure { Log.e(TAG, "snapshot", it) }
@@ -424,6 +426,7 @@ class SyncManager(private val app: BabymonApp) {
                 val id = parts[1]; val port = parts[2].toIntOrNull() ?: continue
                 val name = runCatching { String(Base64.getDecoder().decode(parts[3]), Charsets.UTF_8) }.getOrDefault(id)
                 val host = pkt.address.hostAddress ?: continue
+                if (parts.size >= 6) PtzLeader.heard(id, parts[4], parts[5])
                 onFound(Found(id, name, host, port))
             }
         }, "sync-beacon").apply { isDaemon = true }.start()
@@ -432,7 +435,9 @@ class SyncManager(private val app: BabymonApp) {
 
     private fun sendBeacon() {
         val sock = beaconSock ?: return
-        val msg = "BABYMON1 $myId $port ${Base64.getEncoder().encodeToString(myName.toByteArray())}".toByteArray()
+        // + вид устройства и адрес камеры: по ним выбирают, кто поворачивает камеру (PtzLeader)
+        val msg = ("BABYMON1 $myId $port ${Base64.getEncoder().encodeToString(myName.toByteArray())} " +
+            "${PtzLeader.myKind} ${app.config.cameraHost.ifEmpty { "-" }}").toByteArray()
         val targets = mutableSetOf<java.net.InetAddress>(java.net.InetAddress.getByName("255.255.255.255"))
         runCatching {   // и широковещательный адрес каждой сети (некоторые точки доступа не пропускают 255.255.255.255)
             java.net.NetworkInterface.getNetworkInterfaces()?.toList()?.filter { it.isUp && !it.isLoopback }
