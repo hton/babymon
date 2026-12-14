@@ -398,7 +398,7 @@ class MainActivity : Activity() {
             val eff = m?.cfg ?: cfg.effective()
             val bars = (active / eff.activeSec * 10).toInt().coerceIn(0, 10)
             val last = st?.lastAlertAt?.takeIf { it > 0 }?.let { SimpleDateFormat("HH:mm", Locale.getDefault()).format(Date(it)) }
-            val sep = if (Platform.tv) "   |   " else "\n"
+            val sep = if (Platform.tv) "   |   " else " · "     // телефон: одна строка (раньше — каждая часть с новой)
             val px = statusText.textSize
             statusText.text = android.text.SpannableStringBuilder().apply {
                 // камера: значок — зелёный, если есть связь; иначе серый и причина
