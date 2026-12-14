@@ -1,5 +1,6 @@
 package app.babymon.tv.android
 
+import app.babymon.tv.android.StatusIcons.icon
 import android.app.Activity
 import android.content.Intent
 import android.graphics.Color
@@ -398,22 +399,24 @@ class MainActivity : Activity() {
             val bars = (active / eff.activeSec * 10).toInt().coerceIn(0, 10)
             val last = st?.lastAlertAt?.takeIf { it > 0 }?.let { SimpleDateFormat("HH:mm", Locale.getDefault()).format(Date(it)) }
             val sep = if (Platform.tv) "   |   " else "\n"
-            statusText.text = buildString {
-                append(if (st?.connected == true) "● " else "○ ")
-                append("Камера: ${st?.stream ?: "запуск…"}")
-                if (st?.connected == true) append("  ·  анализ ${"%.0f".format(st.fps)} к/с")
-                if (!cfg.monitorOn) append(sep).append("⏸ Наблюдение выключено — только просмотр")
+            val px = statusText.textSize
+            statusText.text = android.text.SpannableStringBuilder().apply {
+                // камера: значок — зелёный, если есть связь; иначе серый и причина
+                icon(StatusIcons.camera(st?.connected == true), px)
+                if (st?.connected != true) append(" ").append(st?.stream ?: "запуск…")
+                val sep0 = if (st?.connected == true) "  " else sep        // за одним значком — в той же строке
+                if (!cfg.monitorOn) append(sep0).append("⏸ Наблюдение выключено — только просмотр")
                 else if (cfg.mode == Mode.SAFE) {
-                    if (cfg.danger.count() == 0) append(sep).append("⚠ опасные зоны не отмечены — кнопка «Зоны»")
-                    else append(sep).append("У опасных зон: ").append("●".repeat(bars)).append("○".repeat(10 - bars))
+                    if (cfg.danger.count() == 0) append(sep0).append("⚠ опасные зоны не отмечены — кнопка «Зоны»")
+                    else append(sep0).append("У опасных зон: ").append("●".repeat(bars)).append("○".repeat(10 - bars))
                 } else {
-                    append(sep).append("Малыш: ").append("●".repeat(bars)).append("○".repeat(10 - bars))
+                    append(sep0).append("Малыш: ").append("●".repeat(bars)).append("○".repeat(10 - bars))
                     append("  ${"%.0f".format(active)}/${eff.activeSec.toInt()} с")
                 }
                 st?.sound?.takeIf { it.isNotEmpty() }?.let { append(sep).append("Звук: $it") }
                 if (svc?.listening == true) append(" 🔊")
-                append(sep).append("Уведомлений: ${m?.alerts ?: 0}")
-                if (last != null) append(" (последнее $last)")
+                append(sep); icon(StatusIcons.bell(m?.alerts ?: 0), px)
+                if (last != null) append(" последнее $last")
                 st?.cameraNotice?.takeIf { it.isNotEmpty() }?.let { append("\n").append(it) }
                 st?.roomNotice?.takeIf { it.isNotEmpty() }?.let { append("\n").append(it) }
             }

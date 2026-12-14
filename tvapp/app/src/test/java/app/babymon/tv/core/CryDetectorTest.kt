@@ -85,4 +85,16 @@ class CryDetectorTest {
         d.process(ShortArray(8000 * 600))                // 10 минут тишины после звука
         assertTrue(!d.micOff)
     }
+
+    @Test fun crackleIsNotNoise() {
+        val d = CryDetector(onCry = {})
+        d.process(noise(5.0, 0.001))                                   // тихий фон комнаты
+        assertTrue(!d.noisy)
+        val crackle = noise(5.0, 0.001)
+        for (k in 0 until 10) for (i in 0 until 200) crackle[k * 4000 + i] = (if (i % 2 == 0) 20000 else -20000).toShort()  // щелчки 25 мс
+        d.process(crackle)
+        assertTrue(!d.noisy)
+        d.process(noise(1.0, 0.2))                                     // громко держится — шум
+        assertTrue(d.noisy)
+    }
 }

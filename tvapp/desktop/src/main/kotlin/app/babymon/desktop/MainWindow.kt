@@ -48,7 +48,12 @@ class MainWindow(private val appUi: AppUi) : JFrame("Видеоняня") {
     private val app get() = appUi.app
     private val engine get() = appUi.engine
     private val video = VideoPanel()
+    private val camIcon = StatusIcons.Camera(16)
+    private val bellIcon = StatusIcons.Bell(18)
+    private val camLbl = JLabel(camIcon)
     private val status = JLabel(" ")
+    private val bellLbl = JLabel(bellIcon)
+    private val extraLbl = JLabel()
     private val power = JToggleButton()
     private val modeBtn = JButton()
     private val roomBtn = JButton()
@@ -87,13 +92,21 @@ class MainWindow(private val appUi: AppUi) : JFrame("Видеоняня") {
             isOpaque = false
             listOf(power, modeBtn, roomBtn, analysisBtn, listenBtn, zonesBtn, settingsBtn).forEach { add(it) }
         }
-        status.apply {
-            foreground = Color(0xE0, 0xE4, 0xEC); font = font.deriveFont(13f)
-            border = BorderFactory.createEmptyBorder(2, 14, 10, 14)
+        for (l in listOf(camLbl, status, bellLbl, extraLbl)) { l.foreground = Color(0xE0, 0xE4, 0xEC); l.font = l.font.deriveFont(13f) }
+        camLbl.iconTextGap = 6
+        bellLbl.iconTextGap = 5
+        // строка состояния: [камера] режим · малыш · звук · [колокольчик с числом уведомлений]; ниже — сообщения
+        val row = JPanel(FlowLayout(FlowLayout.LEFT, 0, 0)).apply {
+            isOpaque = false
+            add(camLbl); add(status); add(bellLbl)
+        }
+        val statusBox = JPanel(BorderLayout()).apply {
+            isOpaque = false; border = BorderFactory.createEmptyBorder(2, 14, 10, 14)
+            add(row, BorderLayout.NORTH); add(extraLbl, BorderLayout.CENTER)
         }
         val bottom = JPanel(BorderLayout()).apply {
             background = BG
-            add(buttons, BorderLayout.NORTH); add(status, BorderLayout.CENTER)
+            add(buttons, BorderLayout.NORTH); add(statusBox, BorderLayout.CENTER)
         }
         add(video, BorderLayout.CENTER)
         add(bottom, BorderLayout.SOUTH)
@@ -250,9 +263,7 @@ class MainWindow(private val appUi: AppUi) : JFrame("Видеоняня") {
         val last = st.lastAlertAt.takeIf { it > 0 }?.let { SimpleDateFormat("HH:mm", Locale.getDefault()).format(Date(it)) }
         val sep = "&nbsp;&nbsp;·&nbsp;&nbsp;"
         val line1 = buildString {
-            append(if (st.connected) "<font color='#4CD964'>●</font> " else "<font color='#8A90A0'>○</font> ")
-            append("Камера: ${esc(st.stream)}")
-            if (st.connected) append(" (анализ ${"%.0f".format(st.fps)} к/с)")
+            if (!st.connected) append("<font color='#8A90A0'>${esc(st.stream)}</font>")
             if (!cfg.monitorOn) append(sep).append("<font color='#FFCC00'>Наблюдение выключено — только просмотр</font>")
             else if (cfg.mode == Mode.SAFE) {
                 if (cfg.danger.count() == 0) append(sep).append("<font color='#FF8080'>опасные зоны не отмечены — кнопка «Зоны»</font>")
@@ -260,12 +271,17 @@ class MainWindow(private val appUi: AppUi) : JFrame("Видеоняня") {
             } else append(sep).append("Малыш: ").append("●".repeat(bars)).append("○".repeat(10 - bars))
                 .append(" ${"%.0f".format(active)}/${eff.activeSec.toInt()} с")
             st.sound.takeIf { it.isNotEmpty() }?.let { append(sep).append("Звук: ${esc(it)}") }
-            append(sep).append("Уведомлений: ${m?.alerts ?: 0}")
-            if (last != null) append(" (последнее $last)")
+            append(sep)
         }
+        camIcon.connected = st.connected; camLbl.toolTipText = if (st.connected) "Камера подключена" else "Камера: ${st.stream}"
+        camLbl.text = if (st.connected) "" else " "
+        bellIcon.count = m?.alerts ?: 0
+        bellLbl.text = if (last != null) "последнее $last" else ""
+        bellLbl.toolTipText = "Уведомлений: ${m?.alerts ?: 0}"; bellLbl.repaint(); camLbl.repaint()
         val extra = listOfNotNull(st.cameraNotice.takeIf { it.isNotEmpty() }, st.roomNotice.takeIf { it.isNotEmpty() },
             infoText.takeIf { System.currentTimeMillis() < infoUntil }).joinToString("<br>") { esc(plain(it)) }
-        status.text = "<html>$line1${if (extra.isNotEmpty()) "<br><font color='#FFD080'>$extra</font>" else ""}</html>"
+        status.text = "<html>&nbsp;" + line1.removePrefix(sep) + "</html>"
+        extraLbl.text = if (extra.isNotEmpty()) "<html><font color='#FFD080'>$extra</font></html>" else ""
 
         // в центре кадра — почему нет видео
         val cam = engine.camera

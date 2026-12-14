@@ -107,12 +107,11 @@ class Engine(private val app: AppState) : Monitor.Listener, PtzController.Host {
         val what = when {
             c == null -> "есть"
             c.crySeconds >= 1.0 -> "плач?"
-            c.levelDb > c.floorDb + CryDetector.LOUD_DB -> "шум"
+            c.noisy -> "шум"
             else -> "тихо"
         }
-        val level = c?.let { " (${"%.0f".format(it.levelDb)} дБ)" } ?: ""
         val amp = if (listener.enabled) " · усиление ×${"%.0f".format(listener.gain)}" else ""
-        return what + level + amp
+        return what + amp
     }
 
     private fun onCry(seconds: Double) {

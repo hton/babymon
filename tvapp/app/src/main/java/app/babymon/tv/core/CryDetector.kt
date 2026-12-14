@@ -33,6 +33,13 @@ class CryDetector(
     @Volatile var levelDb = -90.0; private set
     /** Основной тон последнего голосового куска, Гц (0 — не голос). */
     @Volatile var pitchHz = 0.0; private set
+    /**
+     * Сглаженная доля громких кусков за последние ~0,5 с (0…1). Треск — одиночные щелчки — её почти не поднимает,
+     * тихий фон комнаты не громкий вовсе; «шум» на экране — только когда громко держится.
+     */
+    @Volatile var noise = 0.0; private set
+    /** Для экрана: в комнате слышно что-то заметное (не треск и не тихий фон). */
+    val noisy get() = noise >= 0.5
     /** Сколько секунд «плача» в текущем окне. */
     @Volatile var crySeconds = 0.0; private set
     /** Сколько секунд подряд звук «цифрово ровный» (точные нули). */
@@ -71,6 +78,7 @@ class CryDetector(
         // фон: быстро вниз, медленно вверх (≈ полминуты), чтобы долгий плач не стал «фоном» сразу
         floorDb = if (db < floorDb) floorDb + (db - floorDb) * 0.2 else floorDb + (db - floorDb) * 0.002
         val loud = db > floorDb + LOUD_DB && db > MIN_DBFS
+        noise = noise * 0.9 + (if (loud) 0.1 else 0.0)
         pitchHz = if (loud) pitch() else 0.0
         val cry = loud && pitchHz in MIN_F0..MAX_F0
         if (cry) cryTimes.addLast(t)
