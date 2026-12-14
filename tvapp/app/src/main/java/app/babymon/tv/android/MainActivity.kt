@@ -76,7 +76,7 @@ class MainActivity : Activity() {
             fun gap() = View(context).apply { layoutParams = LinearLayout.LayoutParams(Ui.dp(context, 10), 1) }
             btnRoom = Ui.button(context, "") { chooseRoom() }
             btnMode = Ui.button(context, "") { chooseMode() }
-            btnPower = Ui.button(context, "") { togglePower() }.apply { foreground = powerIcon; minWidth = Ui.dp(context, 72) }
+            btnPower = Ui.button(context, "") { togglePower() }.apply { foreground = powerIcon; minWidth = Ui.dp(context, 104) }
             addView(btnPower); addView(gap())
             addView(btnMode); addView(gap())
             addView(btnAnalysis); addView(gap())
@@ -191,7 +191,7 @@ class MainActivity : Activity() {
     private var shownNewPlace = 0
     private lateinit var btnMode: TextView
     private lateinit var btnPower: TextView
-    private val powerIcon = PowerIcon(0xFF8A90A0.toInt())
+    private val powerIcon = PowerIcon()
 
     /** ⏸ — пауза наблюдения: только видео и поворот камеры, без уведомлений. */
     private fun togglePower() {
@@ -204,8 +204,8 @@ class MainActivity : Activity() {
 
     private fun updatePower() {
         val on = BabymonApp.of(this).config.monitorOn
-        powerIcon.color = if (on) 0xFF8A90A0.toInt() else 0xFFFFCC00.toInt()
-        btnPower.contentDescription = if (on) "Поставить наблюдение на паузу" else "Пауза — продолжить наблюдение"
+        powerIcon.on = on
+        btnPower.contentDescription = if (on) "Слежение включено — нажмите для паузы" else "Слежение на паузе — нажмите, чтобы включить"
     }
 
     /** Режим наблюдения: «Сон» (проснулся ли) или «Безопасная зона» (не полез ли в опасное место). */

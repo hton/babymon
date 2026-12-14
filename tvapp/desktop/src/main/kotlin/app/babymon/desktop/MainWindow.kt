@@ -75,8 +75,8 @@ class MainWindow(private val appUi: AppUi) : JFrame("Видеоняня") {
         contentPane.background = BG
 
         power.apply {
-            icon = PowerIcon(this); toolTipText = "Пауза наблюдения: видео показывается, уведомлений нет"
-            preferredSize = Dimension(54, 34)
+            icon = PowerIcon(this); toolTipText = "Слежение: ВКЛ — уведомления приходят; ВЫКЛ — пауза, только видео"
+            preferredSize = Dimension(80, 34)
             addActionListener { appUi.setMonitoring(!isSelected) }
         }
         modeBtn.addActionListener { chooseMode(modeBtn) }
@@ -402,17 +402,29 @@ class VideoPanel : JComponent() {
     }
 }
 
-/** Значок питания (дуга и черта): зелёный — наблюдение включено, серый — выключено. */
+/** Переключатель слежения: зелёная «таблетка», кружок справа, «ВКЛ» — идёт; серая, кружок слева, «ВЫКЛ» — пауза (кнопка нажата). */
 class PowerIcon(private val b: JToggleButton) : Icon {
-    override fun getIconWidth() = 22
-    override fun getIconHeight() = 22
+    override fun getIconWidth() = 60
+    override fun getIconHeight() = 24
     override fun paintIcon(c: Component?, g0: Graphics, x: Int, y: Int) {
         val g = g0.create() as Graphics2D
         g.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON)
-        // пауза: жёлтая — наблюдение на паузе (кнопка нажата), серая — идёт
-        g.color = if (b.isSelected) Color(0xFF, 0xCC, 0x00) else Color(0x8A, 0x90, 0xA0)
-        g.fill(java.awt.geom.RoundRectangle2D.Double(x + 5.0, y + 4.0, 4.5, 14.0, 2.0, 2.0))
-        g.fill(java.awt.geom.RoundRectangle2D.Double(x + 12.5, y + 4.0, 4.5, 14.0, 2.0, 2.0))
+        g.setRenderingHint(RenderingHints.KEY_TEXT_ANTIALIASING, RenderingHints.VALUE_TEXT_ANTIALIAS_ON)
+        val on = !b.isSelected
+        val w = 60.0; val h = 24.0
+        g.color = if (on) Color(0x2E, 0x9E, 0x5B) else Color(0x5A, 0x60, 0x70)
+        g.fill(java.awt.geom.RoundRectangle2D.Double(x.toDouble(), y.toDouble(), w, h, h, h))
+        val r = h / 2 - 2.5
+        val kx = if (on) x + w - h / 2 else x + h / 2
+        g.color = Color.WHITE
+        g.fill(java.awt.geom.Ellipse2D.Double(kx - r, y + h / 2 - r, 2 * r, 2 * r))
+        g.font = g.font.deriveFont(java.awt.Font.BOLD, 9.5f)
+        val label = if (on) "ВКЛ" else "ВЫКЛ"
+        val fm = g.fontMetrics
+        val area = w - h                                   // свободная от кружка часть
+        val ax = if (on) x.toDouble() else x + h
+        g.drawString(label, (ax + (area - fm.stringWidth(label)) / 2 + (if (on) 1 else -1)).toFloat(),
+            (y + (h - fm.height) / 2 + fm.ascent).toFloat())
         g.dispose()
     }
 }
