@@ -85,8 +85,8 @@ class AppUi(val app: AppState, val engine: Engine, val sync: SyncManager, privat
         menu.add(trayStatus)
         menu.addSeparator()
         menu.add(MenuItem("Открыть видеоняню").apply { addActionListener { SwingUtilities.invokeLater { showWindow() } } })
-        trayPower = CheckboxMenuItem("Наблюдение включено", app.config.monitorOn).apply {
-            addItemListener { SwingUtilities.invokeLater { setMonitoring(state) } }
+        trayPower = CheckboxMenuItem("Пауза", !app.config.monitorOn).apply {
+            addItemListener { SwingUtilities.invokeLater { setMonitoring(!state) } }
         }
         menu.add(trayPower)
         menu.addSeparator()
@@ -99,10 +99,10 @@ class AppUi(val app: AppState, val engine: Engine, val sync: SyncManager, privat
     private fun updateTray() {
         val st = engine.status
         val on = app.config.monitorOn
-        trayPower?.state = on
+        trayPower?.state = !on
         trayStatus?.label = when {
             !st.connected -> "Камера: ${st.stream}"
-            !on -> "Наблюдение выключено"
+            !on -> "⏸ Пауза"
             else -> "Наблюдение идёт · ${app.config.mode.title}"
         }
         tray?.toolTip = "Видеоняня — " + (trayStatus?.label ?: "")

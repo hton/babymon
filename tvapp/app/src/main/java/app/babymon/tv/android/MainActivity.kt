@@ -191,21 +191,21 @@ class MainActivity : Activity() {
     private var shownNewPlace = 0
     private lateinit var btnMode: TextView
     private lateinit var btnPower: TextView
-    private val powerIcon = PowerIcon(0xFF4CD964.toInt())
+    private val powerIcon = PowerIcon(0xFF8A90A0.toInt())
 
-    /** ⏻ — наблюдение вкл/выкл. Выкл: только видео и поворот камеры, без уведомлений. */
+    /** ⏸ — пауза наблюдения: только видео и поворот камеры, без уведомлений. */
     private fun togglePower() {
         val app = BabymonApp.of(this)
         val on = !app.config.monitorOn
         app.setMonitoring(on)
         updatePower()
-        Toast.makeText(this, if (on) "Наблюдение включено" else "Наблюдение выключено — только просмотр видео", Toast.LENGTH_SHORT).show()
+        Toast.makeText(this, if (on) "Наблюдение продолжается" else "Пауза: уведомлений не будет, видео показывается", Toast.LENGTH_SHORT).show()
     }
 
     private fun updatePower() {
         val on = BabymonApp.of(this).config.monitorOn
-        powerIcon.color = if (on) 0xFF4CD964.toInt() else 0xFF8A90A0.toInt()
-        btnPower.contentDescription = if (on) "Наблюдение включено" else "Наблюдение выключено"
+        powerIcon.color = if (on) 0xFF8A90A0.toInt() else 0xFFFFCC00.toInt()
+        btnPower.contentDescription = if (on) "Поставить наблюдение на паузу" else "Пауза — продолжить наблюдение"
     }
 
     /** Режим наблюдения: «Сон» (проснулся ли) или «Безопасная зона» (не полез ли в опасное место). */
@@ -405,7 +405,7 @@ class MainActivity : Activity() {
                 icon(StatusIcons.camera(st?.connected == true), px)
                 if (st?.connected != true) append(" ").append(st?.stream ?: "запуск…")
                 val sep0 = if (st?.connected == true) "  " else sep        // за одним значком — в той же строке
-                if (!cfg.monitorOn) append(sep0).append("⏸ Наблюдение выключено — только просмотр")
+                if (!cfg.monitorOn) append(sep0).append("⏸ Пауза")
                 else if (cfg.mode == Mode.SAFE) {
                     if (cfg.danger.count() == 0) append(sep0).append("⚠ опасные зоны не отмечены — кнопка «Зоны»")
                     else append(sep0).append("У опасных зон: ").append("●".repeat(bars)).append("○".repeat(10 - bars))

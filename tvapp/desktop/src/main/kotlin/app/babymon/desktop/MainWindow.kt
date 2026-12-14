@@ -75,9 +75,9 @@ class MainWindow(private val appUi: AppUi) : JFrame("Видеоняня") {
         contentPane.background = BG
 
         power.apply {
-            icon = PowerIcon(this); toolTipText = "Наблюдение включено/выключено (выключено — только просмотр видео и поворот камеры)"
+            icon = PowerIcon(this); toolTipText = "Пауза наблюдения: видео показывается, уведомлений нет"
             preferredSize = Dimension(54, 34)
-            addActionListener { appUi.setMonitoring(isSelected) }
+            addActionListener { appUi.setMonitoring(!isSelected) }
         }
         modeBtn.addActionListener { chooseMode(modeBtn) }
         roomBtn.addActionListener { chooseRoom(roomBtn) }
@@ -119,7 +119,7 @@ class MainWindow(private val appUi: AppUi) : JFrame("Видеоняня") {
     private fun menu() = JMenuBar().apply {
         val cmd = Toolkit.getDefaultToolkit().menuShortcutKeyMaskEx
         add(JMenu("Наблюдение").apply {
-            add(JMenuItem("Наблюдение вкл/выкл").apply {
+            add(JMenuItem("Пауза / продолжить наблюдение").apply {
                 accelerator = KeyStroke.getKeyStroke(KeyEvent.VK_P, cmd)
                 addActionListener { appUi.setMonitoring(!app.config.monitorOn) }
             })
@@ -239,7 +239,7 @@ class MainWindow(private val appUi: AppUi) : JFrame("Видеоняня") {
     // ---------------- состояние ----------------
     fun refreshControls() {
         val cfg = app.config
-        power.isSelected = cfg.monitorOn
+        power.isSelected = !cfg.monitorOn      // нажата — пауза
         power.repaint()
         modeBtn.text = "Режим: ${cfg.mode.title}"
         roomBtn.text = "Комната: ${cfg.roomName}"
@@ -264,7 +264,7 @@ class MainWindow(private val appUi: AppUi) : JFrame("Видеоняня") {
         val sep = "&nbsp;&nbsp;·&nbsp;&nbsp;"
         val line1 = buildString {
             if (!st.connected) append("<font color='#8A90A0'>${esc(st.stream)}</font>")
-            if (!cfg.monitorOn) append(sep).append("<font color='#FFCC00'>Наблюдение выключено — только просмотр</font>")
+            if (!cfg.monitorOn) append(sep).append("<font color='#FFCC00'>⏸ Пауза</font>")
             else if (cfg.mode == Mode.SAFE) {
                 if (cfg.danger.count() == 0) append(sep).append("<font color='#FF8080'>опасные зоны не отмечены — кнопка «Зоны»</font>")
                 else append(sep).append("У опасных зон: ").append("●".repeat(bars)).append("○".repeat(10 - bars))
@@ -409,10 +409,10 @@ class PowerIcon(private val b: JToggleButton) : Icon {
     override fun paintIcon(c: Component?, g0: Graphics, x: Int, y: Int) {
         val g = g0.create() as Graphics2D
         g.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON)
-        g.color = if (b.isSelected) Color(0x4C, 0xD9, 0x64) else Color(0x8A, 0x90, 0xA0)
-        g.stroke = BasicStroke(2.6f, BasicStroke.CAP_ROUND, BasicStroke.JOIN_ROUND)
-        g.draw(Arc2D.Double(x + 3.0, y + 4.0, 16.0, 16.0, 125.0, 290.0, Arc2D.OPEN))
-        g.drawLine(x + 11, y + 2, x + 11, y + 11)
+        // пауза: жёлтая — наблюдение на паузе (кнопка нажата), серая — идёт
+        g.color = if (b.isSelected) Color(0xFF, 0xCC, 0x00) else Color(0x8A, 0x90, 0xA0)
+        g.fill(java.awt.geom.RoundRectangle2D.Double(x + 5.0, y + 4.0, 4.5, 14.0, 2.0, 2.0))
+        g.fill(java.awt.geom.RoundRectangle2D.Double(x + 12.5, y + 4.0, 4.5, 14.0, 2.0, 2.0))
         g.dispose()
     }
 }

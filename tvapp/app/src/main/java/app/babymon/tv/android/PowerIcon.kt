@@ -14,13 +14,15 @@ class PowerIcon(color: Int) : Drawable() {
         get() = p.color
         set(v) { p.color = v; invalidateSelf() }
 
+    /** Значок паузы: две полосы (жёлтые — наблюдение на паузе, серые — идёт). */
     override fun draw(c: Canvas) {
         val b = bounds
-        val r = minOf(b.width(), b.height()) * 0.22f
-        val cx = b.exactCenterX(); val cy = b.exactCenterY() + r * 0.08f
-        p.strokeWidth = r * 0.24f
-        c.drawArc(RectF(cx - r, cy - r, cx + r, cy + r), -60f, 300f, false, p)
-        c.drawLine(cx, cy - r * 1.25f, cx, cy - r * 0.2f, p)
+        val h = minOf(b.width(), b.height()) * 0.42f
+        val cx = b.exactCenterX(); val cy = b.exactCenterY()
+        p.style = Paint.Style.FILL
+        val w = h * 0.3f; val gap = h * 0.22f
+        c.drawRoundRect(RectF(cx - gap / 2 - w, cy - h / 2, cx - gap / 2, cy + h / 2), w * 0.25f, w * 0.25f, p)
+        c.drawRoundRect(RectF(cx + gap / 2, cy - h / 2, cx + gap / 2 + w, cy + h / 2), w * 0.25f, w * 0.25f, p)
     }
 
     override fun setAlpha(alpha: Int) { p.alpha = alpha }
