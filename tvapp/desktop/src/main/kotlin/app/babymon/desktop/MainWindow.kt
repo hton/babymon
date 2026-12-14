@@ -1,0 +1,382 @@
+package app.babymon.desktop
+
+import app.babymon.tv.core.GridMask
+import app.babymon.tv.core.Mode
+import java.awt.BasicStroke
+import java.awt.BorderLayout
+import java.awt.Color
+import java.awt.Component
+import java.awt.Cursor
+import java.awt.Dimension
+import java.awt.FlowLayout
+import java.awt.Font
+import java.awt.Graphics
+import java.awt.Graphics2D
+import java.awt.Rectangle
+import java.awt.RenderingHints
+import java.awt.Toolkit
+import java.awt.event.KeyEvent
+import java.awt.event.MouseAdapter
+import java.awt.event.MouseEvent
+import java.awt.event.WindowAdapter
+import java.awt.event.WindowEvent
+import java.awt.geom.Arc2D
+import java.awt.image.BufferedImage
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+import javax.swing.BorderFactory
+import javax.swing.Icon
+import javax.swing.JButton
+import javax.swing.JCheckBoxMenuItem
+import javax.swing.JComponent
+import javax.swing.JFrame
+import javax.swing.JLabel
+import javax.swing.JMenu
+import javax.swing.JMenuBar
+import javax.swing.JMenuItem
+import javax.swing.JOptionPane
+import javax.swing.JPanel
+import javax.swing.JPopupMenu
+import javax.swing.JToggleButton
+import javax.swing.KeyStroke
+import javax.swing.Timer
+import kotlin.system.exitProcess
+
+/** Главное окно: живое видео во всю ширину, под ним кнопки и строка состояния. */
+class MainWindow(private val appUi: AppUi) : JFrame("Видеоняня") {
+    private val app get() = appUi.app
+    private val engine get() = appUi.engine
+    private val video = VideoPanel()
+    private val status = JLabel(" ")
+    private val power = JToggleButton()
+    private val modeBtn = JButton()
+    private val roomBtn = JButton()
+    private val analysisBtn = JToggleButton("Разметка")
+    private val listenBtn = JToggleButton("Слушать")
+    /** «Слушать» включили кнопкой (а не окно тревоги на время показа). */
+    val listenPressed get() = listenBtn.isSelected
+    private var shownNewPlace = 0
+    private var hiddenHintShown = false
+
+    init {
+        defaultCloseOperation = DO_NOTHING_ON_CLOSE
+        addWindowListener(object : WindowAdapter() {
+            override fun windowClosing(e: WindowEvent) = hideToMenuBar()
+        })
+        minimumSize = Dimension(720, 480)
+        size = Dimension(1180, 820)
+        setLocationRelativeTo(null)
+        contentPane.background = BG
+
+        power.apply {
+            icon = PowerIcon(this); toolTipText = "Наблюдение включено/выключено (выключено — только просмотр видео и поворот камеры)"
+            preferredSize = Dimension(54, 34)
+            addActionListener { appUi.setMonitoring(isSelected) }
+        }
+        modeBtn.addActionListener { chooseMode(modeBtn) }
+        roomBtn.addActionListener { chooseRoom(roomBtn) }
+        analysisBtn.toolTipText = "Показать, что видит анализ: движение малыша, зоны, найденных взрослых и кошек"
+        analysisBtn.addActionListener { video.showAnalysis = analysisBtn.isSelected }
+        listenBtn.toolTipText = "Слушать комнату через динамики Mac"
+        listenBtn.addActionListener { engine.listening = listenBtn.isSelected }
+        val zonesBtn = JButton("Зоны…").apply { addActionListener { openZones() } }
+        val settingsBtn = JButton("Настройки…").apply { addActionListener { openSettings() } }
+
+        val buttons = JPanel(FlowLayout(FlowLayout.CENTER, 8, 6)).apply {
+            isOpaque = false
+            listOf(power, modeBtn, roomBtn, analysisBtn, listenBtn, zonesBtn, settingsBtn).forEach { add(it) }
+        }
+        status.apply {
+            foreground = Color(0xE0, 0xE4, 0xEC); font = font.deriveFont(13f)
+            border = BorderFactory.createEmptyBorder(2, 14, 10, 14)
+        }
+        val bottom = JPanel(BorderLayout()).apply {
+            background = BG
+            add(buttons, BorderLayout.NORTH); add(status, BorderLayout.CENTER)
+        }
+        add(video, BorderLayout.CENTER)
+        add(bottom, BorderLayout.SOUTH)
+        jMenuBar = menu()
+        video.onBannerClick = { video.banner = null }
+        Timer(1000) { tick() }.start()
+        refreshControls()
+    }
+
+    private fun menu() = JMenuBar().apply {
+        val cmd = Toolkit.getDefaultToolkit().menuShortcutKeyMaskEx
+        add(JMenu("Наблюдение").apply {
+            add(JMenuItem("Наблюдение вкл/выкл").apply {
+                accelerator = KeyStroke.getKeyStroke(KeyEvent.VK_P, cmd)
+                addActionListener { appUi.setMonitoring(!app.config.monitorOn) }
+            })
+            add(JMenuItem("Режим…").apply { accelerator = KeyStroke.getKeyStroke(KeyEvent.VK_M, cmd); addActionListener { chooseMode(modeBtn) } })
+            add(JMenuItem("Комната…").apply { addActionListener { chooseRoom(roomBtn) } })
+            add(JMenuItem("Зоны…").apply { accelerator = KeyStroke.getKeyStroke(KeyEvent.VK_E, cmd); addActionListener { openZones() } })
+            addSeparator()
+            add(JCheckBoxMenuItem("Разметка").apply {
+                accelerator = KeyStroke.getKeyStroke(KeyEvent.VK_R, cmd)
+                addActionListener { analysisBtn.doClick() }
+            })
+            add(JMenuItem("Слушать").apply { accelerator = KeyStroke.getKeyStroke(KeyEvent.VK_L, cmd); addActionListener { listenBtn.doClick() } })
+            addSeparator()
+            add(JMenuItem("Проверить уведомление").apply { addActionListener { appUi.testAlert() } })
+            add(JMenuItem("Кадры уведомлений…").apply { addActionListener { runCatching { java.awt.Desktop.getDesktop().open(AppDir.alerts) } } })
+            add(JMenuItem("Журнал работы…").apply { addActionListener { runCatching { java.awt.Desktop.getDesktop().open(AppDir.logs) } } })
+            addSeparator()
+            add(JMenuItem("Закрыть окно (наблюдение продолжится)").apply {
+                accelerator = KeyStroke.getKeyStroke(KeyEvent.VK_W, cmd); addActionListener { hideToMenuBar() }
+            })
+        })
+    }
+
+    private fun hideToMenuBar() {
+        isVisible = false
+        engine.listening = false             // окно закрыли — комнату больше не слушают
+        listenBtn.isSelected = false
+        if (!hiddenHintShown) {
+            hiddenHintShown = true
+            Notifier.post("Видеоняня работает", "Окно закрыто, наблюдение продолжается. Открыть — значок в строке меню или в Dock.", sound = false)
+        }
+    }
+
+    fun confirmQuit() {
+        val r = JOptionPane.showOptionDialog(if (isVisible) this else null,
+            "Закрыть окно — наблюдение и уведомления продолжатся (значок в строке меню).\nВыйти — наблюдение остановится до следующего запуска.",
+            "Выйти из видеоняни?", JOptionPane.DEFAULT_OPTION, JOptionPane.QUESTION_MESSAGE, null,
+            arrayOf("Выйти", "Закрыть окно", "Отмена"), "Закрыть окно")
+        when (r) { 0 -> exitProcess(0); 1 -> hideToMenuBar() }
+    }
+
+    fun about() = JOptionPane.showMessageDialog(this,
+        "Видеоняня для Mac ${Version.name}\nНаблюдение за малышом по камере Tapo — без облака, всё на этом компьютере.",
+        "О программе", JOptionPane.INFORMATION_MESSAGE)
+
+    fun openSettings() { if (!isVisible) appUi.showWindow(); SettingsDialog(this, appUi).isVisible = true }
+    private fun openZones(layer: Int? = null) { if (!isVisible) appUi.showWindow(); ZoneEditor(this, appUi, layer).isVisible = true }
+    fun openZonesFor(layer: Int) = openZones(layer)
+
+    // ---------------- режим и комната ----------------
+    private fun chooseMode(anchor: Component) {
+        val m = JPopupMenu()
+        for (mode in Mode.entries) {
+            val cur = mode == app.config.mode
+            m.add(JMenuItem("<html><b>${if (cur) "✓ " else ""}${mode.title}</b><br><span style='font-size:90%'>${wrap(mode.description, 70)}</span></html>").apply {
+                addActionListener {
+                    if (mode == Mode.SAFE && app.config.danger.count() == 0) {
+                        app.setMode(mode)
+                        val r = JOptionPane.showConfirmDialog(this@MainWindow, "Опасные зоны в комнате «${app.config.roomName}» ещё не отмечены. Отметить сейчас?",
+                            "Безопасная зона", JOptionPane.YES_NO_OPTION)
+                        if (r == JOptionPane.YES_OPTION) openZones(2)
+                    } else app.setMode(mode)
+                    appUi.refresh()
+                }
+            })
+        }
+        m.show(anchor, 0, -m.preferredSize.height)
+    }
+
+    fun chooseRoom(anchor: Component?, title: String? = null) {
+        val m = JPopupMenu()
+        if (title != null) m.add(JMenuItem(title).apply { isEnabled = false })
+        val rooms = app.rooms().map { it.name }
+        for (r in rooms) m.add(JMenuItem((if (r == app.config.roomName) "● " else "    ") + r).apply {
+            addActionListener { app.switchRoom(r); showInfo("Комната «$r»: зоны загружены") }
+        })
+        m.addSeparator()
+        m.add(JMenuItem("Новая комната…").apply {
+            addActionListener {
+                val name = askRoomName(this@MainWindow, rooms) ?: return@addActionListener
+                app.saveRoom(name, GridMask(), GridMask())
+                openZones()
+            }
+        })
+        if (rooms.size > 1) m.add(JMenuItem("Удалить комнату…").apply {
+            addActionListener {
+                val name = JOptionPane.showInputDialog(this@MainWindow, "Какую комнату удалить?", "Удалить комнату",
+                    JOptionPane.QUESTION_MESSAGE, null, rooms.toTypedArray(), null) as? String ?: return@addActionListener
+                val ok = JOptionPane.showConfirmDialog(this@MainWindow, "Удалить комнату «$name»? Её зоны и запомненный вид с камеры будут удалены.",
+                    "Удалить комнату", JOptionPane.YES_NO_OPTION, JOptionPane.WARNING_MESSAGE)
+                if (ok == JOptionPane.YES_OPTION) app.deleteRoom(name)
+            }
+        })
+        if (anchor != null) m.show(anchor, 0, -m.preferredSize.height) else m.show(video, video.width / 2 - 100, video.height / 2 - 100)
+    }
+
+    // ---------------- состояние ----------------
+    fun refreshControls() {
+        val cfg = app.config
+        power.isSelected = cfg.monitorOn
+        power.repaint()
+        modeBtn.text = "Режим: ${cfg.mode.title}"
+        roomBtn.text = "Комната: ${cfg.roomName}"
+        listenBtn.isSelected = engine.listening && listenBtn.isSelected
+    }
+
+    private var infoText: String? = null
+    private var infoUntil = 0L
+
+    fun showInfo(text: String) { infoText = plain(text); infoUntil = System.currentTimeMillis() + 8000; tick() }
+
+    fun showBanner(text: String, sec: Int) { video.banner = plain(text); video.bannerUntil = System.currentTimeMillis() + sec * 1000L; video.repaint() }
+
+    private fun tick() {
+        val cfg = app.config
+        val st = engine.status
+        val m = engine.monitor
+        val active = m?.tracker?.activeSeconds ?: 0.0
+        val eff = m?.cfg ?: cfg.effective()
+        val bars = (active / eff.activeSec * 10).toInt().coerceIn(0, 10)
+        val last = st.lastAlertAt.takeIf { it > 0 }?.let { SimpleDateFormat("HH:mm", Locale.getDefault()).format(Date(it)) }
+        val sep = "&nbsp;&nbsp;·&nbsp;&nbsp;"
+        val line1 = buildString {
+            append(if (st.connected) "<font color='#4CD964'>●</font> " else "<font color='#8A90A0'>○</font> ")
+            append("Камера: ${esc(st.stream)}")
+            if (st.connected) append(" (анализ ${"%.0f".format(st.fps)} к/с)")
+            if (!cfg.monitorOn) append(sep).append("<font color='#FFCC00'>Наблюдение выключено — только просмотр</font>")
+            else if (cfg.mode == Mode.SAFE) {
+                if (cfg.danger.count() == 0) append(sep).append("<font color='#FF8080'>опасные зоны не отмечены — кнопка «Зоны»</font>")
+                else append(sep).append("У опасных зон: ").append("●".repeat(bars)).append("○".repeat(10 - bars))
+            } else append(sep).append("Малыш: ").append("●".repeat(bars)).append("○".repeat(10 - bars))
+                .append(" ${"%.0f".format(active)}/${eff.activeSec.toInt()} с")
+            st.sound.takeIf { it.isNotEmpty() }?.let { append(sep).append("Звук: ${esc(it)}") }
+            append(sep).append("Уведомлений: ${m?.alerts ?: 0}")
+            if (last != null) append(" (последнее $last)")
+        }
+        val extra = listOfNotNull(st.cameraNotice.takeIf { it.isNotEmpty() }, st.roomNotice.takeIf { it.isNotEmpty() },
+            infoText.takeIf { System.currentTimeMillis() < infoUntil }).joinToString("<br>") { esc(plain(it)) }
+        status.text = "<html>$line1${if (extra.isNotEmpty()) "<br><font color='#FFD080'>$extra</font>" else ""}</html>"
+
+        // в центре кадра — почему нет видео
+        val cam = engine.camera
+        video.center = when {
+            cfg.cameraUser.isEmpty() -> "Камера не настроена\n\n«Настройки» → адрес камеры, логин и пароль\n(Tapo → Расширенные настройки → Учётная запись камеры)"
+            cam?.problem != null -> cam.problem
+            cam != null && cam.latest.get() == null -> "Подключение к камере…"
+            else -> null
+        }
+        video.source = cam
+        video.engine = engine
+        // камера в незнакомом месте — один раз спрашиваем, где она
+        if (st.newPlaceId != shownNewPlace && st.roomNotice.isNotEmpty() && isActive) {
+            shownNewPlace = st.newPlaceId
+            chooseRoom(null, "Камера в незнакомом месте. Где она сейчас?")
+        }
+        refreshControls()
+    }
+
+    companion object {
+        val BG = Color(0x16, 0x18, 0x1D)
+        fun esc(s: String) = s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("\n", "<br>")
+        /** Swing рисует не все эмодзи — в окне пишем без них. */
+        fun plain(s: String): String = s.replace(Regex("[\\x{1F000}-\\x{1FAFF}\\x{2600}-\\x{27BF}\\x{FE0F}\\x{200D}]"), "").replace(Regex("^\\s+"), "")
+        fun wrap(s: String, n: Int): String {
+            val out = StringBuilder(); var len = 0
+            for (w in s.split(" ")) { if (len + w.length > n) { out.append("<br>"); len = 0 }; out.append(esc(w)).append(' '); len += w.length + 1 }
+            return out.toString()
+        }
+
+        fun askRoomName(parent: Component, existing: List<String>): String? {
+            val free = AppState.ROOM_NAMES.filter { it !in existing }
+            val v = JOptionPane.showInputDialog(parent, "Название комнаты:", "Новая комната", JOptionPane.QUESTION_MESSAGE,
+                null, null, free.firstOrNull() ?: "") as? String
+            return v?.trim()?.take(40)?.takeIf { it.isNotEmpty() }
+        }
+    }
+}
+
+/** Видео во весь размер с сохранением пропорций; поверх — надпись в центре и плашка тревоги сверху. */
+class VideoPanel : JComponent() {
+    @Volatile var source: CameraSource? = null
+    @Volatile var engine: Engine? = null
+    var showAnalysis = false
+        set(v) { field = v; analysisAt = 0; repaint() }
+    var center: String? = null
+        set(v) { if (field != v) { field = v; repaint() } }
+    var banner: String? = null
+        set(v) { field = v; repaint() }
+    var bannerUntil = 0L
+    var onBannerClick: () -> Unit = {}
+    private var shown: BufferedImage? = null
+    private var analysis: BufferedImage? = null
+    private var analysisAt = 0L
+    private var bannerRect = Rectangle()
+
+    init {
+        isOpaque = true
+        background = Color.BLACK
+        // кадры — до 15 в секунду; рисуем, только когда пришёл новый
+        Timer(33) {
+            if (!isShowing) return@Timer
+            val now = System.currentTimeMillis()
+            if (banner != null && now > bannerUntil) banner = null
+            if (showAnalysis) {
+                if (now - analysisAt > 400) { analysisAt = now; analysis = engine?.snapshotImage(annotate = true); repaint() }
+            } else {
+                val img = source?.latest?.get()
+                if (img !== shown) { shown = img; repaint() }
+            }
+        }.start()
+        addMouseListener(object : MouseAdapter() {
+            override fun mouseClicked(e: MouseEvent) { if (banner != null && bannerRect.contains(e.point)) onBannerClick() }
+        })
+        cursor = Cursor.getDefaultCursor()
+    }
+
+    override fun paintComponent(g0: Graphics) {
+        val g = g0 as Graphics2D
+        g.color = Color.BLACK; g.fillRect(0, 0, width, height)
+        g.setRenderingHint(RenderingHints.KEY_INTERPOLATION, RenderingHints.VALUE_INTERPOLATION_BILINEAR)
+        g.setRenderingHint(RenderingHints.KEY_TEXT_ANTIALIASING, RenderingHints.VALUE_TEXT_ANTIALIAS_ON)
+        val img = if (showAnalysis) analysis else source?.latest?.get()
+        if (img != null) {
+            val r = fit(img.width, img.height, width, height)
+            g.drawImage(img, r.x, r.y, r.width, r.height, null)
+        }
+        center?.let { drawBox(g, it, width / 2, height / 2, Color(0, 0, 0, 0xC0), 20f) }
+        banner?.let { t ->
+            g.font = font.deriveFont(Font.BOLD, 22f)
+            val text = "$t     (щелчок — скрыть)"
+            val h = 56
+            bannerRect = Rectangle(0, 0, width, h)
+            g.color = Color(0xB0, 0x00, 0x20, 0xE8); g.fill(bannerRect)
+            g.color = Color.WHITE
+            val fm = g.fontMetrics
+            g.drawString(text, maxOf(12, (width - fm.stringWidth(text)) / 2), (h + fm.ascent - fm.descent) / 2)
+        }
+    }
+
+    private fun drawBox(g: Graphics2D, text: String, cx: Int, cy: Int, bg: Color, size: Float) {
+        g.font = font.deriveFont(Font.PLAIN, size)
+        val fm = g.fontMetrics
+        val lines = text.split("\n")
+        val w = lines.maxOf { fm.stringWidth(it) } + 64
+        val h = lines.size * fm.height + 40
+        g.color = bg; g.fillRoundRect(cx - w / 2, cy - h / 2, w, h, 16, 16)
+        g.color = Color.WHITE
+        lines.forEachIndexed { i, l -> g.drawString(l, cx - fm.stringWidth(l) / 2, cy - h / 2 + 20 + fm.ascent + i * fm.height) }
+    }
+
+    companion object {
+        fun fit(iw: Int, ih: Int, w: Int, h: Int): Rectangle {
+            val s = minOf(w.toDouble() / iw, h.toDouble() / ih)
+            val dw = (iw * s).toInt(); val dh = (ih * s).toInt()
+            return Rectangle((w - dw) / 2, (h - dh) / 2, dw, dh)
+        }
+    }
+}
+
+/** Значок питания (дуга и черта): зелёный — наблюдение включено, серый — выключено. */
+class PowerIcon(private val b: JToggleButton) : Icon {
+    override fun getIconWidth() = 22
+    override fun getIconHeight() = 22
+    override fun paintIcon(c: Component?, g0: Graphics, x: Int, y: Int) {
+        val g = g0.create() as Graphics2D
+        g.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON)
+        g.color = if (b.isSelected) Color(0x4C, 0xD9, 0x64) else Color(0x8A, 0x90, 0xA0)
+        g.stroke = BasicStroke(2.6f, BasicStroke.CAP_ROUND, BasicStroke.JOIN_ROUND)
+        g.draw(Arc2D.Double(x + 3.0, y + 4.0, 16.0, 16.0, 125.0, 290.0, Arc2D.OPEN))
+        g.drawLine(x + 11, y + 2, x + 11, y + 11)
+        g.dispose()
+    }
+}

@@ -1,0 +1,177 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
+<title>Видеоняня: зоны</title>
+<style>
+  :root { --bg:#14161c; --panel:#22252e; --text:#eef; --muted:#9aa3b5; --accent:#5c8dff; }
+  * { box-sizing:border-box; -webkit-tap-highlight-color:transparent; }
+  html, body { max-width:100%; overflow-x:hidden; }
+  body { margin:0; background:var(--bg); color:var(--text); font-family:-apple-system,Roboto,sans-serif; }
+  header { padding:10px 12px 4px; }
+  h1 { font-size:18px; margin:0 0 4px; }
+  .muted { color:var(--muted); font-size:13px; }
+  #wrap { position:relative; width:100%; touch-action:none; background:#000; }
+  #wrap img, #wrap canvas { position:absolute; left:0; top:0; width:100%; height:100%; }
+  #wrap img { object-fit:fill; }
+  .bar { display:flex; flex-wrap:wrap; gap:6px; padding:6px 8px; }
+  .seg { display:flex; border-radius:10px; overflow:hidden; border:1px solid #3a4050; }
+  .seg button { border:0; background:var(--panel); color:var(--text); padding:10px 11px; font-size:14px; }
+  .seg button.on { background:var(--accent); color:#fff; }
+  .btn { border:0; border-radius:10px; background:var(--panel); color:var(--text); padding:10px 12px; font-size:14px; }
+  .btn.main { background:var(--accent); color:#fff; font-weight:600; }
+  select, input { font-size:15px; padding:9px; border-radius:10px; border:1px solid #3a4050; background:var(--panel); color:var(--text); }
+  #status { padding:4px 12px 16px; min-height:22px; }
+  .ok { color:#6be38b; } .err { color:#ff7b7b; }
+</style>
+</head>
+<body>
+<header>
+  <h1>Зоны видеоняни</h1>
+  <div class="muted">Жёлтое — где малыш спит (режим «Сон»). Красное — куда ему нельзя: окно, компьютер, розетки (режим «Безопасная зона»). Серое — где движение не учитывать. Обведённый контур закрасится сам.</div>
+</header>
+
+<div id="wrap"><img id="frame" alt=""><canvas id="cv"></canvas></div>
+
+<div class="bar">
+  <div class="seg" id="layer"><button data-v="0" class="on">Сон</button><button data-v="2">Опасно</button><button data-v="1">Игнор</button></div>
+  <div class="seg" id="mode"><button data-v="1" class="on">Рисовать</button><button data-v="0">Стирать</button></div>
+  <div class="seg" id="size"><button data-v="1">S</button><button data-v="2" class="on">M</button><button data-v="4">L</button></div>
+</div>
+<div class="bar">
+  <button class="btn" id="undo">↶ Отменить</button>
+  <button class="btn" id="clear">Очистить слой</button>
+  <button class="btn" id="refresh">⟳ Кадр</button>
+</div>
+<div class="bar">
+  <select id="room"></select>
+  <input id="newRoom" placeholder="Название новой комнаты" style="display:none;flex:1;min-width:160px">
+  <button class="btn main" id="save">Сохранить на телевизор</button>
+</div>
+<div id="status" class="muted"></div>
+
+<script>
+const $ = id => document.getElementById(id);
+let COLS = 64, ROWS = 36, layers = [null, null, null], layer = 0, draw = 1, size = 2, history = [];
+const cv = $('cv'), ctx = cv.getContext('2d'), wrap = $('wrap');
+
+function bits(s) { return Array.from(s).map(c => c === '1'); }
+function str(a) { return a.map(v => v ? '1' : '0').join(''); }
+
+async function load() {
+  const r = await fetch('state', {cache:'no-store'});
+  const s = await r.json();
+  COLS = s.cols; ROWS = s.rows;
+  layers = [bits(s.zones), bits(s.ignore), bits(s.danger)];
+  if (s.mode === 'SAFE') { layer = 2; document.querySelectorAll('#layer button').forEach(b => b.classList.toggle('on', b.dataset.v === '2')); }
+  const sel = $('room'); sel.innerHTML = '';
+  s.rooms.forEach(n => { const o = document.createElement('option'); o.value = n; o.textContent = 'Комната: ' + n; if (n === s.room) o.selected = true; sel.appendChild(o); });
+  const o = document.createElement('option'); o.value = '__new'; o.textContent = '＋ Новая комната…'; sel.appendChild(o);
+  roomZones = s.roomZones || {};
+  resize(); refreshFrame();
+}
+let roomZones = {};
+
+function resize() {
+  const w = wrap.clientWidth, h = Math.round(w * 9 / 16);
+  wrap.style.height = h + 'px';
+  cv.width = w * devicePixelRatio; cv.height = h * devicePixelRatio;
+  render();
+}
+function refreshFrame() { $('frame').src = 'frame.jpg?t=' + Date.now(); }
+
+function render() {
+  const W = cv.width, H = cv.height, cw = W / COLS, ch = H / ROWS;
+  ctx.clearRect(0, 0, W, H);
+  for (let r = 0; r < ROWS; r++) for (let c = 0; c < COLS; c++) {
+    const i = r * COLS + c;
+    if (layers[1] && layers[1][i]) { ctx.fillStyle = 'rgba(112,112,112,0.55)'; ctx.fillRect(c * cw, r * ch, cw + .5, ch + .5); }
+    if (layers[0] && layers[0][i]) { ctx.fillStyle = layer === 2 ? 'rgba(255,208,0,0.15)' : 'rgba(255,208,0,0.42)'; ctx.fillRect(c * cw, r * ch, cw + .5, ch + .5); }
+    if (layers[2] && layers[2][i]) { ctx.fillStyle = layer === 0 ? 'rgba(255,48,48,0.18)' : 'rgba(255,48,48,0.5)'; ctx.fillRect(c * cw, r * ch, cw + .5, ch + .5); }
+  }
+  ctx.strokeStyle = 'rgba(255,255,255,0.16)'; ctx.lineWidth = 1;
+  ctx.beginPath();
+  for (let c = 0; c <= COLS; c++) { ctx.moveTo(c * cw, 0); ctx.lineTo(c * cw, H); }
+  for (let r = 0; r <= ROWS; r++) { ctx.moveTo(0, r * ch); ctx.lineTo(W, r * ch); }
+  ctx.stroke();
+}
+
+// закрасить всё, что обведено замкнутым контуром (как на ТВ: пустые клетки, до которых нельзя дойти от края)
+function fillEnclosed(a) {
+  const out = new Uint8Array(COLS * ROWS), st = [];
+  const push = (c, r) => { const i = r * COLS + c; if (!a[i] && !out[i]) { out[i] = 1; st.push(i); } };
+  for (let c = 0; c < COLS; c++) { push(c, 0); push(c, ROWS - 1); }
+  for (let r = 0; r < ROWS; r++) { push(0, r); push(COLS - 1, r); }
+  while (st.length) { const i = st.pop(), c = i % COLS, r = (i / COLS) | 0;
+    if (c > 0) push(c - 1, r); if (c < COLS - 1) push(c + 1, r); if (r > 0) push(c, r - 1); if (r < ROWS - 1) push(c, r + 1); }
+  let n = 0; for (let i = 0; i < a.length; i++) if (!a[i] && !out[i]) { a[i] = true; n++; }
+  return n;
+}
+
+let painting = false, last = null;
+function cellAt(e) {
+  const b = cv.getBoundingClientRect();
+  const x = (e.clientX - b.left) / b.width, y = (e.clientY - b.top) / b.height;
+  return [Math.max(0, Math.min(COLS - 1, Math.floor(x * COLS))), Math.max(0, Math.min(ROWS - 1, Math.floor(y * ROWS)))];
+}
+function stamp(c, r) {
+  const a = layers[layer], h = Math.floor(size / 2);
+  for (let dy = -h; dy < size - h; dy++) for (let dx = -h; dx < size - h; dx++) {
+    const cc = c + dx, rr = r + dy;
+    if (cc >= 0 && cc < COLS && rr >= 0 && rr < ROWS) a[rr * COLS + cc] = !!draw;
+  }
+}
+function line(a, b) {   // без пропусков при быстром движении пальца
+  const n = Math.max(Math.abs(b[0] - a[0]), Math.abs(b[1] - a[1]), 1);
+  for (let k = 0; k <= n; k++) stamp(Math.round(a[0] + (b[0] - a[0]) * k / n), Math.round(a[1] + (b[1] - a[1]) * k / n));
+}
+cv.addEventListener('pointerdown', e => {
+  e.preventDefault(); cv.setPointerCapture(e.pointerId);
+  history.push(layers.map(l => l.slice())); if (history.length > 30) history.shift();
+  painting = true; last = cellAt(e); stamp(last[0], last[1]); render();
+});
+cv.addEventListener('pointermove', e => { if (!painting) return; const p = cellAt(e); line(last, p); last = p; render(); });
+const end = () => {
+  if (!painting) return; painting = false;
+  if (draw) { const n = fillEnclosed(layers[layer]); if (n) status('Контур замкнут — закрашено ' + n + ' клеток'); }
+  render();
+};
+cv.addEventListener('pointerup', end); cv.addEventListener('pointercancel', end);
+
+function seg(id, cb) {
+  $(id).addEventListener('click', e => {
+    const b = e.target.closest('button'); if (!b) return;
+    $(id).querySelectorAll('button').forEach(x => x.classList.toggle('on', x === b)); cb(+b.dataset.v);
+  });
+}
+seg('layer', v => { layer = v; render(); }); seg('mode', v => draw = v); seg('size', v => size = v);
+$('undo').onclick = () => { const h = history.pop(); if (h) { layers = h; render(); } };
+$('clear').onclick = () => { history.push(layers.map(l => l.slice())); layers[layer] = layers[layer].map(() => false); render(); };
+$('refresh').onclick = refreshFrame;
+$('room').onchange = () => {
+  const v = $('room').value;
+  $('newRoom').style.display = v === '__new' ? '' : 'none';
+  if (v === '__new') { layers = layers.map(l => l.map(() => false)); status('Новая комната: отметьте зоны и сохраните'); }
+  else if (roomZones[v]) { layers = [bits(roomZones[v].zones), bits(roomZones[v].ignore), bits(roomZones[v].danger)]; status('Зоны комнаты «' + v + '»'); }
+  render();
+};
+$('save').onclick = async () => {
+  let room = $('room').value;
+  if (room === '__new') { room = $('newRoom').value.trim(); if (!room) { status('Введите название комнаты', true); return; } }
+  status('Сохраняю…');
+  try {
+    const r = await fetch('save', { method:'POST', headers:{'Content-Type':'application/json'},
+      body: JSON.stringify({ room, zones: str(layers[0]), ignore: str(layers[1]), danger: str(layers[2]) }) });
+    const j = await r.json();
+    status(j.message, !j.ok);
+  } catch (e) { status('Нет связи с телевизором: ' + e.message, true); }
+};
+function status(t, err) { const s = $('status'); s.textContent = t; s.className = err ? 'err' : (t.startsWith('✅') ? 'ok' : 'muted'); }
+
+window.addEventListener('resize', resize);
+setInterval(refreshFrame, 4000);   // живой кадр раз в 4 с
+load().catch(e => status('Не удалось загрузить: ' + e.message, true));
+</script>
+</body>
+</html>

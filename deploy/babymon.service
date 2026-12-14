@@ -1,0 +1,16 @@
+# sudo cp deploy/babymon.service /etc/systemd/system/ && sudo systemctl enable --now babymon
+[Unit]
+Description=babymon — видеоняня
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=pi
+WorkingDirectory=/home/pi/aicamera
+EnvironmentFile=-/home/pi/aicamera/.env
+ExecStart=/home/pi/aicamera/.venv/bin/python -m babymon -c config.yaml
+Restart=always
+RestartSec=10
+
+[Install]
+WantedBy=multi-user.target

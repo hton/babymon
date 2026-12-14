@@ -1,0 +1,38 @@
+# Скопируйте в config.yaml и заполните.  Все параметры и значения по умолчанию — babymon/config.py
+
+source:
+  # Лучше брать поток через go2rtc (камера отдаёт одно подключение, go2rtc раздаёт всем):
+  url: "rtsp://127.0.0.1:8554/nursery_sub"
+  # Напрямую с Tapo: rtsp://ЛОГИН:ПАРОЛЬ@192.168.1.50:554/stream2   (stream2 = 640x360)
+
+# Зона кроватки (0..1). Получить: python tools/roi_picker.py <url>
+roi:
+  - [0.28, 0.25]
+  - [0.73, 0.25]
+  - [0.73, 0.83]
+  - [0.28, 0.83]
+
+motion:
+  pixel_ratio: 0.01        # ↑ если срабатывает от шума, ↓ если не замечает движений
+  var_threshold: 25
+
+activity:
+  window_sec: 30
+  active_sec: 8            # ↑ если будит из-за ворочаний во сне
+
+alerts:
+  cooldown_sec: 300
+  notify_animals: false
+
+detector:
+  enabled: true
+  model: yolo11n.pt        # на Raspberry Pi: yolo11n_ncnn_model
+  imgsz: 320
+
+telegram:
+  token: ""                # лучше через переменную окружения TELEGRAM_BOT_TOKEN
+  chat_ids: []             # напишите боту /start — chat_id появится в логе
+  live_url: "http://raspberrypi:1984/stream.html?src=nursery"
+  snapshot_url: "http://127.0.0.1:1984/api/frame.jpeg?src=nursery"
+
+output_dir: ./out

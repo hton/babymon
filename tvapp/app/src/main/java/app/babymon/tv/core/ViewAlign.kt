@@ -1,0 +1,155 @@
+package app.babymon.tv.core
+
+import java.util.Base64
+import kotlin.math.abs
+import kotlin.math.sqrt
+
+/**
+ * Положение поворотной камеры (ONVIF, −1…1) и как из него выглядит комната — эталоны для возврата:
+ * thumb — днём (цветная картинка), night — ночью (ИК, чёрно-белая): они слишком разные, чтобы сравнивать друг с другом.
+ */
+data class CamView(val x: Float, val y: Float, val thumb: ByteArray?, val night: ByteArray? = null) {
+    fun ref(colorful: Boolean) = if (colorful) thumb else night
+    fun withRef(colorful: Boolean, t: ByteArray?) = if (colorful) copy(thumb = t) else copy(night = t)
+    override fun equals(other: Any?) = other is CamView && x == other.x && y == other.y &&
+        (thumb?.contentEquals(other.thumb) ?: (other.thumb == null)) && (night?.contentEquals(other.night) ?: (other.night == null))
+    override fun hashCode() = x.hashCode() * 31 + y.hashCode()
+}
+
+/**
+ * Сравнение вида с камеры с эталоном: уменьшенный серый кадр 128×72 и поиск сдвига (нормированная корреляция).
+ * Нейросеть не нужна — несколько миллисекунд на кадр, поэтому при поиске положения кадры можно брать часто.
+ */
+object ViewAlign {
+    const val W = 128
+    const val H = 72
+    private const val TOP = 6                 // строка с датой/временем камеры — не сравниваем
+
+    /** Поворот на 1 единицу ONVIF сдвигает картинку на столько ширин кадра (замерено на Tapo C220: 0,1 → 19,5 %). */
+    const val WIDTHS_PER_PAN = 1.95f
+    /** Наклон на 1 единицу — столько высот кадра (0,2 → 8,3 %). */
+    const val HEIGHTS_PER_TILT = 0.415f
+    /**
+     * Корреляция контуров, с которой считаем, что это тот же вид. На настоящем обзоре комнаты (ночь, ИК):
+     * то же место 0,63, сдвиг на 22° — 0,45, чужие места — не выше 0,25.
+     */
+    const val GOOD = 0.38f
+
+    /** Цветной кадр или ИК (ночью камера даёт серое изображение: R≈G≈B). */
+    fun colorful(rgba: ByteArray): Boolean {
+        var s = 0L; var n = 0
+        var i = 0
+        while (i + 2 < rgba.size) {
+            val r = rgba[i].toInt() and 0xff; val g = rgba[i + 1].toInt() and 0xff; val b = rgba[i + 2].toInt() and 0xff
+            s += kotlin.math.abs(r - g) + kotlin.math.abs(g - b); n++
+            i += 4 * 37
+        }
+        return n > 0 && s / n >= 6
+    }
+
+    /**
+     * Контуры (модуль градиента): сравниваем их, а не яркость — так меньше путаются одинаковые обои
+     * и перепады света, а совпадение с чужим местом заметно ниже.
+     */
+    fun edges(a: ByteArray): ByteArray {
+        val g = IntArray(W * H)
+        for (y in 1 until H - 1) for (x in 1 until W - 1) {
+            val i = y * W + x
+            fun p(d: Int) = a[i + d].toInt() and 255
+            val gx = p(-W + 1) + 2 * p(1) + p(W + 1) - p(-W - 1) - 2 * p(-1) - p(W - 1)
+            val gy = p(W - 1) + 2 * p(W) + p(W + 1) - p(-W - 1) - 2 * p(-W) - p(-W + 1)
+            g[i] = sqrt((gx * gx + gy * gy).toDouble()).toInt()
+        }
+        val mx = maxOf(1, g.copyOf().also { it.sort() }[g.size * 98 / 100])
+        return ByteArray(W * H) { (g[it] * 255 / mx).coerceAtMost(255).toByte() }
+    }
+
+    fun thumb(rgba: ByteArray, w: Int, h: Int): ByteArray {
+        val out = ByteArray(W * H)
+        for (ty in 0 until H) {
+            val y0 = ty * h / H; val y1 = maxOf(y0 + 1, (ty + 1) * h / H)
+            for (tx in 0 until W) {
+                val x0 = tx * w / W; val x1 = maxOf(x0 + 1, (tx + 1) * w / W)
+                var sum = 0; var n = 0
+                var y = y0
+                while (y < y1) {
+                    var x = x0
+                    while (x < x1) {
+                        val i = (y * w + x) * 4
+                        sum += ((rgba[i].toInt() and 255) * 77 + (rgba[i + 1].toInt() and 255) * 150 + (rgba[i + 2].toInt() and 255) * 29) shr 8
+                        n++; x += 2
+                    }
+                    y += 2
+                }
+                out[ty * W + tx] = (sum / maxOf(1, n)).toByte()
+            }
+        }
+        return out
+    }
+
+    /** dx, dy — где на текущем кадре оказалась картинка эталона (доли ширины/высоты, + вправо/вниз); score — корреляция. */
+    data class Match(val dx: Float, val dy: Float, val score: Float) {
+        val good get() = score >= GOOD
+        /** Насколько повернуть камеру, чтобы вид совпал с эталоном. */
+        val panFix get() = -dx / WIDTHS_PER_PAN
+        val tiltFix get() = -dy / HEIGHTS_PER_TILT
+    }
+
+    /**
+     * Ищем сдвиг в пределах ±maxDx ширины и ±maxDy высоты (перекрытие не меньше половины кадра):
+     * сначала грубо на половинном разрешении, потом точнее вокруг лучшего.
+     */
+    fun match(refGray: ByteArray, curGray: ByteArray, maxDx: Float = 0.5f, maxDy: Float = 0.3f): Match {
+        val ref = edges(refGray); val cur = edges(curGray)
+        val r2 = half(ref); val c2 = half(cur)
+        val w2 = W / 2; val h2 = H / 2
+        val mx = (maxDx * w2).toInt(); val my = (maxDy * h2).toInt()
+        var best = Triple(0, 0, -2f)
+        for (dy in -my..my) for (dx in -mx..mx) {
+            val s = ncc(r2, c2, w2, h2, TOP / 2, dx, dy)
+            if (s > best.third) best = Triple(dx, dy, s)
+        }
+        var fine = Triple(0, 0, -2f)
+        for (dy in best.second * 2 - 2..best.second * 2 + 2) for (dx in best.first * 2 - 2..best.first * 2 + 2) {
+            val s = ncc(ref, cur, W, H, TOP, dx, dy)
+            if (s > fine.third) fine = Triple(dx, dy, s)
+        }
+        return Match(fine.first.toFloat() / W, fine.second.toFloat() / H, fine.third)
+    }
+
+    /** Похожесть двух кадров без сдвига (1 — одинаковые): видно ли, что камера повернулась / картинка устоялась. */
+    fun same(a: ByteArray, b: ByteArray): Float = ncc(a, b, W, H, TOP, 0, 0)
+
+    private fun half(a: ByteArray): ByteArray {
+        val w2 = W / 2; val h2 = H / 2
+        return ByteArray(w2 * h2) { i ->
+            val x = (i % w2) * 2; val y = (i / w2) * 2
+            (((a[y * W + x].toInt() and 255) + (a[y * W + x + 1].toInt() and 255) +
+                (a[(y + 1) * W + x].toInt() and 255) + (a[(y + 1) * W + x + 1].toInt() and 255)) / 4).toByte()
+        }
+    }
+
+    /** Корреляция ref[x,y] с cur[x+dx, y+dy] по перекрытию; мало перекрытия — −1. */
+    private fun ncc(ref: ByteArray, cur: ByteArray, w: Int, h: Int, top: Int, dx: Int, dy: Int): Float {
+        val x0 = maxOf(0, -dx); val x1 = minOf(w, w - dx)
+        val y0 = maxOf(top, top - dy); val y1 = minOf(h, h - dy)
+        if ((x1 - x0) * 2 < w || (y1 - y0) * 2 < (h - top)) return -1f
+        var sa = 0L; var sb = 0L; var saa = 0L; var sbb = 0L; var sab = 0L; var n = 0
+        for (y in y0 until y1) {
+            val ra = y * w; val rb = (y + dy) * w + dx
+            for (x in x0 until x1) {
+                val a = ref[ra + x].toInt() and 255; val b = cur[rb + x].toInt() and 255
+                sa += a; sb += b; saa += a * a; sbb += b * b; sab += a * b; n++
+            }
+        }
+        val va = saa - sa * sa / n.toDouble(); val vb = sbb - sb * sb / n.toDouble()
+        if (va < n * 4.0 || vb < n * 4.0) return -1f          // однотонный кадр (закрыто, темно) — сравнивать нечего
+        return ((sab - sa * sb / n.toDouble()) / sqrt(va * vb)).toFloat()
+    }
+
+    fun encode(t: ByteArray): String = Base64.getEncoder().encodeToString(t)
+    fun decode(s: String?): ByteArray? = s?.takeIf { it.isNotEmpty() }
+        ?.let { runCatching { Base64.getDecoder().decode(it) }.getOrNull() }?.takeIf { it.size == W * H }
+
+    fun near(a: Float, b: Float, tol: Float = 0.01f) = abs(a - b) <= tol
+}
