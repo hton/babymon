@@ -25,6 +25,15 @@ cd tvapp
 
 Нужны JDK 17 и Android SDK. Пароли камеры в код не попадают: их вводят в настройках приложения.
 
+Подпись Android-версий для выпуска — постоянным ключом из `~/.babymon-signing` (в репозиторий не входит):
+
+```
+./sign-apk.sh app/build/outputs/apk/tv/release/app-tv-release.apk dist/videonyanya.apk
+./sign-apk.sh app/build/outputs/apk/mobile/release/app-mobile-release.apk dist/videonyanya-phone.apk
+```
+
+Цепочка смены подписи (lineage) позволяет поставить такие APK поверх ранних версий с отладочной подписью без потери данных.
+
 ---
 
 ## Прототип на Python (Raspberry Pi)
