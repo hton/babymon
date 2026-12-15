@@ -317,11 +317,11 @@ class Engine(private val app: AppState) : Monitor.Listener, PtzController.Host {
         return r.score(cfg.roomName, v) >= RoomRecognizer.STAY
     }
 
-    override fun learnRef(colorful: Boolean, thumb: ByteArray) {
+    override fun learnRef(colorful: Boolean, thumb: ByteArray, replace: Boolean) {
         val room = cfg.roomName; val mode = cfg.mode.name
         main.execute {
             val v = app.rooms().firstOrNull { it.name == room }?.views?.get(mode) ?: return@execute
-            if (v.ref(colorful) == null) {
+            if (v.ref(colorful) == null || replace) {
                 app.updateCamView(room, mode, v.withRef(colorful, thumb), force = true)
                 Logger.i(PtzController.TAG, "запомнил ${if (colorful) "дневной" else "ночной"} вид положения «$mode»")
             }

@@ -24,7 +24,8 @@ class PtzController(private val host: Host, threads: java.util.concurrent.Thread
         fun setFastFrames(fast: Boolean)
         fun info(msg: String)
         fun roomMatches(): Boolean
-        fun learnRef(colorful: Boolean, thumb: ByteArray)
+        /** replace — заменить существующий эталон (вид в комнате изменился: постель, вещи). */
+        fun learnRef(colorful: Boolean, thumb: ByteArray, replace: Boolean = false)
         /** Уменьшенный вид с камеры сейчас и цветной ли он (день) — для эталона. */
         fun currentThumb(): Pair<ByteArray, Boolean>?
         /** Выполнить в главном потоке приложения (через delayMs). */
@@ -154,9 +155,22 @@ class PtzController(private val host: Host, threads: java.util.concurrent.Thread
     private fun maybeLearn(t: CamView, now: Long) {
         if (now - lastChangeAt < 15_000 || now < holdUntil) return
         val (thumb, colorful) = host.currentThumb() ?: return
-        if (t.ref(colorful) != null || !host.roomMatches()) return
-        host.learnRef(colorful, thumb)
+        val ref = t.ref(colorful)
+        if (ref == null) { if (host.roomMatches()) host.learnRef(colorful, thumb); return }
+        // эталон совпал только верхом (перестелили постель, вещи на полу): камера на месте — когда в кадре
+        // ничего не движется (два опроса подряд вид тот же), запоминаем новый вид целиком
+        val prev = prevThumb; prevThumb = thumb
+        if (!staleRef || prev == null || ViewAlign.same(prev, thumb) < STILL_SAME) return
+        val m = ViewAlign.match(ref, thumb, upper = true)
+        if (!m.good || !m.upper || abs(m.panFix) > 0.01f || abs(m.tiltFix) > 0.03f) return
+        staleRef = false
+        host.learnRef(colorful, thumb, replace = true)
+        host.info("Вид комнаты изменился (постель, вещи) — камера на месте, запомнил новый вид")
     }
+
+    /** Последняя сверка совпала только верхней половиной — эталон устарел, обновим, когда всё стихнет. */
+    @Volatile private var staleRef = false
+    private var prevThumb: ByteArray? = null
 
     private fun read(c: Config): Pair<Float, Float>? {
         val p = runCatching { onvif(c).position() }.onFailure { Logger.w(TAG, "положение: ${it.message}") }.getOrNull()
@@ -327,8 +341,10 @@ class PtzController(private val host: Host, threads: java.util.concurrent.Thread
         var prevFix = Float.MAX_VALUE
         repeat(3) { i ->
             val cur = stillFrame()
-            val m = ViewAlign.match(ref, cur)
-            Logger.i(TAG, "сверка вида: совпадение ${"%.2f".format(m.score)}, поправка ${"%.3f".format(m.panFix)} / ${"%.3f".format(m.tiltFix)}, задержка видео $lagMs мс")
+            // верхняя половина — только у своего положения (вблизи цели), не при обзоре: меньше ложных совпадений
+            val m = ViewAlign.match(ref, cur, upper = !loose)
+            if (m.upper) staleRef = true else if (m.good) staleRef = false
+            Logger.i(TAG, "сверка вида: совпадение ${"%.2f".format(m.score)}${if (m.upper) " (по верху кадра)" else ""}, поправка ${"%.3f".format(m.panFix)} / ${"%.3f".format(m.tiltFix)}, задержка видео $lagMs мс")
             val small = abs(m.panFix) < 0.008f && abs(m.tiltFix) < 0.02f
             if (m.good && small) return t0view.copy(x = x, y = y)
             if (!m.good && !(loose && i == 0 && m.score >= LOOSE && !small)) return null
@@ -427,5 +443,7 @@ class PtzController(private val host: Host, threads: java.util.concurrent.Thread
         const val VIDEO_LAG_MS = 600L
         /** После обзора: столько хватает, чтобы довернуть по сдвигу (засчитывается только ViewAlign.GOOD). */
         const val LOOSE = 0.25f
+        /** Два опроса подряд вид почти тот же — в кадре никто не двигается. */
+        const val STILL_SAME = 0.9f
     }
 }

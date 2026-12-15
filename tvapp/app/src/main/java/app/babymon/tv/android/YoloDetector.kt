@@ -9,7 +9,8 @@ import app.babymon.tv.core.Yolo
 import java.nio.FloatBuffer
 
 /** YOLO26n через ONNX Runtime (CPU, XNNPACK недоступен на всех ARMv7 — используем стандартный провайдер). */
-class YoloDetector(ctx: Context, threads: Int = 1) : AutoCloseable {
+// 2 потока из 4 ядер Mi Box: ответ ~0,7 с вместо ~1,2 с (замер 16.12), два ядра остаются видео и системе
+class YoloDetector(ctx: Context, threads: Int = 2) : AutoCloseable {
     private val env = OrtEnvironment.getEnvironment().also { runCatching { it.setTelemetry(false) } }
     private val session: OrtSession
     private val inputName: String

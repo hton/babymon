@@ -5,6 +5,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.File
 import javax.imageio.ImageIO
+import kotlin.math.abs
 import kotlin.random.Random
 
 class ViewAlignTest {
@@ -27,6 +28,28 @@ class ViewAlignTest {
             val i = (y * 640 + x) * 4; rgba[i] = v; rgba[i + 1] = v; rgba[i + 2] = v; rgba[i + 3] = -1
         }
         return ViewAlign.thumb(rgba, 640, 360)
+    }
+
+    /** Нижняя половина кадра — другая (перестелили постель, человек внизу), верх тот же. */
+    private fun newBedding(t: ByteArray): ByteArray {
+        val rnd = Random(42); val out = t.copyOf()
+        for (y in ViewAlign.H / 2 until ViewAlign.H) for (x in 0 until ViewAlign.W)
+            out[y * ViewAlign.W + x] = (if (((x / 6) + (y / 3) + rnd.nextInt(2)) % 2 == 0) 30 else 220).toByte()
+        return out
+    }
+
+    @Test fun newBeddingMatchesByUpperHalfOnly() {
+        val ref = view(800, 300)
+        val cur = newBedding(view(800, 300, Random(9)))
+        assertTrue("по всему кадру не совпадает", !ViewAlign.match(ref, cur).good)
+        val m = ViewAlign.match(ref, cur, upper = true)
+        assertTrue("по верху совпадает: $m", m.good && m.upper)
+        assertEquals(0f, m.dx, 0.012f); assertEquals(0f, m.dy, 0.02f)
+        // камеру действительно повернули — верх показывает сдвиг, а не «на месте»
+        val turned = ViewAlign.match(ref, newBedding(view(800 + 200, 300, Random(5))), upper = true)
+        assertTrue("сдвиг виден: $turned", turned.good && abs(turned.dx + 200 / 640f) < 0.02f)
+        // совсем другое место — не совпадает и по верху
+        assertTrue(!ViewAlign.match(ref, newBedding(view(100, 50, Random(11))), upper = true).good)
     }
 
     @Test fun findsShift() {

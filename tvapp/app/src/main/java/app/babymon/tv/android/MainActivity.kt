@@ -94,6 +94,8 @@ class MainActivity : Activity() {
             val first = getChildAt(0); val last = getChildAt(childCount - 1)
             for (v in listOf(first, last)) if (v.id == View.NO_ID) v.id = View.generateViewId()
             first.nextFocusLeftId = last.id; last.nextFocusRightId = first.id
+            // запоминаем кнопку с фокусом: панель снова откроется на ней (в первый раз — ВКЛ/ВЫКЛ)
+            viewTreeObserver.addOnGlobalFocusChangeListener { _, now -> if (now != null && now.parent === this) lastPanelFocus = now }
         }
         if (Platform.tv) {
             val bottom = LinearLayout(this).apply {
@@ -458,11 +460,14 @@ class MainActivity : Activity() {
     }
 
     private val hideAlert = Runnable { alertText.visibility = View.GONE }
+    /** Последняя кнопка панели с фокусом. */
+    private var lastPanelFocus: View? = null
     private val hidePanel = Runnable { if (!panel.hasFocus()) return@Runnable; panel.visibility = View.GONE; statusText.requestFocus() }
 
     private fun showPanel() {
-        if (panel.visibility != View.VISIBLE) { panel.visibility = View.VISIBLE; btnPower.requestFocus() }
-        if (!panel.hasFocus()) btnPower.requestFocus()
+        val target = lastPanelFocus?.takeIf { it.visibility == View.VISIBLE && it.isEnabled } ?: btnPower
+        if (panel.visibility != View.VISIBLE) { panel.visibility = View.VISIBLE; target.requestFocus() }
+        if (!panel.hasFocus()) target.requestFocus()
         ui.removeCallbacks(hidePanel)
         ui.postDelayed(hidePanel, 10_000)
     }

@@ -88,7 +88,8 @@ object ViewAlign {
     }
 
     /** dx, dy — где на текущем кадре оказалась картинка эталона (доли ширины/высоты, + вправо/вниз); score — корреляция. */
-    data class Match(val dx: Float, val dy: Float, val score: Float) {
+    /** upper — совпала только верхняя половина кадра (стены, мебель), низ (постель, пол, люди) другой. */
+    data class Match(val dx: Float, val dy: Float, val score: Float, val upper: Boolean = false) {
         val good get() = score >= GOOD
         /** Насколько повернуть камеру, чтобы вид совпал с эталоном. */
         val panFix get() = -dx / WIDTHS_PER_PAN
@@ -99,19 +100,26 @@ object ViewAlign {
      * Ищем сдвиг в пределах ±maxDx ширины и ±maxDy высоты (перекрытие не меньше половины кадра):
      * сначала грубо на половинном разрешении, потом точнее вокруг лучшего.
      */
-    fun match(refGray: ByteArray, curGray: ByteArray, maxDx: Float = 0.5f, maxDy: Float = 0.3f): Match {
-        val ref = edges(refGray); val cur = edges(curGray)
+    fun match(refGray: ByteArray, curGray: ByteArray, maxDx: Float = 0.5f, maxDy: Float = 0.3f, upper: Boolean = false): Match {
+        val full = match(edges(refGray), edges(curGray), maxDx, maxDy, H)
+        if (!upper || full.good) return full
+        // постель перестелили, на полу вещи, внизу люди — сверяем только верх (стены, шторы, мебель)
+        val up = match(edges(refGray), edges(curGray), maxDx, maxDy, H / 2)
+        return if (up.score > full.score) up.copy(upper = true) else full
+    }
+
+    private fun match(ref: ByteArray, cur: ByteArray, maxDx: Float, maxDy: Float, bottom: Int): Match {
         val r2 = half(ref); val c2 = half(cur)
         val w2 = W / 2; val h2 = H / 2
         val mx = (maxDx * w2).toInt(); val my = (maxDy * h2).toInt()
         var best = Triple(0, 0, -2f)
         for (dy in -my..my) for (dx in -mx..mx) {
-            val s = ncc(r2, c2, w2, h2, TOP / 2, dx, dy)
+            val s = ncc(r2, c2, w2, h2, TOP / 2, dx, dy, bottom / 2)
             if (s > best.third) best = Triple(dx, dy, s)
         }
         var fine = Triple(0, 0, -2f)
         for (dy in best.second * 2 - 2..best.second * 2 + 2) for (dx in best.first * 2 - 2..best.first * 2 + 2) {
-            val s = ncc(ref, cur, W, H, TOP, dx, dy)
+            val s = ncc(ref, cur, W, H, TOP, dx, dy, bottom)
             if (s > fine.third) fine = Triple(dx, dy, s)
         }
         return Match(fine.first.toFloat() / W, fine.second.toFloat() / H, fine.third)
@@ -130,10 +138,10 @@ object ViewAlign {
     }
 
     /** Корреляция ref[x,y] с cur[x+dx, y+dy] по перекрытию; мало перекрытия — −1. */
-    private fun ncc(ref: ByteArray, cur: ByteArray, w: Int, h: Int, top: Int, dx: Int, dy: Int): Float {
+    private fun ncc(ref: ByteArray, cur: ByteArray, w: Int, h: Int, top: Int, dx: Int, dy: Int, bottom: Int = h): Float {
         val x0 = maxOf(0, -dx); val x1 = minOf(w, w - dx)
-        val y0 = maxOf(top, top - dy); val y1 = minOf(h, h - dy)
-        if ((x1 - x0) * 2 < w || (y1 - y0) * 2 < (h - top)) return -1f
+        val y0 = maxOf(top, top - dy); val y1 = minOf(bottom, h - dy)
+        if ((x1 - x0) * 2 < w || (y1 - y0) * 2 < (bottom - top)) return -1f
         var sa = 0L; var sb = 0L; var saa = 0L; var sbb = 0L; var sab = 0L; var n = 0
         for (y in y0 until y1) {
             val ra = y * w; val rb = (y + dy) * w + dx

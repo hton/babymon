@@ -393,12 +393,12 @@ class MonitorService : Service(), Monitor.Listener, PtzController.Host {
     }
 
     /** Запомнить эталон для текущего света (его не было — например, зоны сохраняли днём, а сейчас ночь). */
-    override fun learnRef(colorful: Boolean, thumb: ByteArray) {
+    override fun learnRef(colorful: Boolean, thumb: ByteArray, replace: Boolean) {
         val room = cfg.roomName; val mode = cfg.mode.name
         main.post {
             val app = BabymonApp.of(this)
             val v = app.rooms().firstOrNull { it.name == room }?.views?.get(mode) ?: return@post
-            if (v.ref(colorful) == null) { app.updateCamView(room, mode, v.withRef(colorful, thumb), force = true)
+            if (v.ref(colorful) == null || replace) { app.updateCamView(room, mode, v.withRef(colorful, thumb), force = true)
                 Log.i(PtzController.TAG, "запомнил ${if (colorful) "дневной" else "ночной"} вид положения «$mode»") }
         }
     }
