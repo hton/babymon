@@ -88,7 +88,7 @@ class ConfigStore(ctx: Context) {
             put("tvPopup", c.tvPopup); put("popupSec", c.popupSec)
             put("chimeVolume", c.chimeVolume); put("roomName", c.roomName); put("autoRoom", c.autoRoom); put("ptzAuto", c.ptzAuto); put("ptzReturnSec", c.ptzReturnSec); put("cryDetect", c.cryDetect); put("cryIgnoreIfAdult", c.cryIgnoreIfAdult); put("popupSound", c.popupSound)
             put("detectorEnabled", c.detectorEnabled); put("detectConf", c.detectConf.toDouble())
-            put("telegramToken", c.telegramToken); put("telegramChatIds", JSONArray(c.telegramChatIds))
+            put("telegramToken", c.telegramToken); put("telegramChatIds", JSONArray(c.telegramChatIds)); put("telegramAlerts", c.telegramAlerts)
         }
 
         fun fromJson(j: JSONObject, base: Config): Config {
@@ -120,6 +120,7 @@ class ConfigStore(ctx: Context) {
                 telegramToken = s("telegramToken", base.telegramToken),
                 telegramChatIds = j.optJSONArray("telegramChatIds")?.let { a -> (0 until a.length()).map { a.getLong(it) } }
                     ?: base.telegramChatIds,
+                telegramAlerts = b("telegramAlerts", base.telegramAlerts),
             )
         }
     }

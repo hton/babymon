@@ -84,6 +84,8 @@ data class Config(
     // Telegram
     val telegramToken: String = "",
     val telegramChatIds: List<Long> = emptyList(),
+    /** Рассылать уведомления в Telegram; выключено — бот только отвечает на команды. */
+    val telegramAlerts: Boolean = true,
 ) {
     fun rtspUrl(stream: String, encodeCredentials: Boolean = true): String {
         if (cameraUser.isEmpty()) return "rtsp://$cameraHost:$cameraPort/$stream"

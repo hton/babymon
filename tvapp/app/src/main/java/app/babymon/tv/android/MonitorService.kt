@@ -155,7 +155,7 @@ class MonitorService : Service(), Monitor.Listener, PtzController.Host {
         Log.i(TAG, "УВЕДОМЛЕНИЕ: плач по звуку (${"%.1f".format(seconds)} с за 10 с)")
         val caption = "😢 Малыш плачет?\nСлышен плач, $time"
         val jpeg = snapshotJpeg(annotate = false)
-        telegram?.let { tg -> if (jpeg != null) tg.sendPhoto(jpeg, caption) else tg.sendMessage(caption) }
+        alertTelegram()?.let { tg -> if (jpeg != null) tg.sendPhoto(jpeg, caption) else tg.sendMessage(caption) }
         if (cfg.tvPopup) main.post { AlertPopup.show(this, cfg, "Малыш плачет?", "слышен плач, $time") }
         else { SoftChime.play(cfg.chimeVolume); if (Platform.phone) main.post { PhoneAlerts.info(this, "👶 Малыш плачет? Слышен плач, $time") } }
     }
@@ -439,7 +439,7 @@ class MonitorService : Service(), Monitor.Listener, PtzController.Host {
         val caption = (if (safe) "⚠️ " else "👶 ") + "$title\n${event.reason}, $time"
         val jpeg = event.frame?.let { Annotator.jpeg(it, monitor?.cfg ?: cfg, event.activeSec) }
         jpeg?.let { saveAlertFrame(it) }
-        telegram?.let { tg -> if (jpeg != null) tg.sendPhoto(jpeg, caption) else tg.sendMessage(caption) }
+        alertTelegram()?.let { tg -> if (jpeg != null) tg.sendPhoto(jpeg, caption) else tg.sendMessage(caption) }
         if (cfg.tvPopup) main.post { AlertPopup.show(this, cfg, title, "${event.reason}, $time") }
         else { SoftChime.play(cfg.chimeVolume); if (Platform.phone) main.post { PhoneAlerts.info(this, "$title ${event.reason}, $time") } }
     }
@@ -484,7 +484,7 @@ class MonitorService : Service(), Monitor.Listener, PtzController.Host {
     private fun notifyUser(text: String, urgent: Boolean = false) {
         status.lastInfo = text
         Log.i(TAG, text)
-        telegram?.sendMessage(text)
+        alertTelegram()?.sendMessage(text)
         if (Platform.phone) main.post {
             if (urgent && cfg.tvPopup && !MainActivity.visible) PhoneAlerts.show(this, "Камера недоступна", text)
             else PhoneAlerts.info(this, text)
@@ -506,6 +506,9 @@ class MonitorService : Service(), Monitor.Listener, PtzController.Host {
         val s = m.lastSnapshot ?: return null
         return Annotator.bitmap(s, cfgOverride ?: m.cfg, m.tracker.activeSeconds, annotate)
     }
+
+    /** Бот для рассылки уведомлений; null — Telegram не настроен или рассылка выключена в настройках. */
+    private fun alertTelegram() = telegram?.takeIf { cfg.telegramAlerts }
 
     fun testTelegram(token: String, chatIds: List<Long>) =
         TelegramClient(token, chatIds).sendMessage("✅ Видеоняня: проверка связи")

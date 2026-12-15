@@ -90,6 +90,10 @@ class MainActivity : Activity() {
             for (i in 0 until childCount) (getChildAt(i) as? TextView)?.apply {
                 textSize = 15f; setPadding(Ui.dp(context, 14), paddingTop, Ui.dp(context, 14), paddingBottom)
             }
+            // выбор ходит по кругу: с «Выход» вправо — на ВКЛ/ВЫКЛ, с ВКЛ/ВЫКЛ влево — на «Выход»
+            val first = getChildAt(0); val last = getChildAt(childCount - 1)
+            for (v in listOf(first, last)) if (v.id == View.NO_ID) v.id = View.generateViewId()
+            first.nextFocusLeftId = last.id; last.nextFocusRightId = first.id
         }
         if (Platform.tv) {
             val bottom = LinearLayout(this).apply {
@@ -235,7 +239,7 @@ class MainActivity : Activity() {
         col.addView(Ui.button(this, "⚙ Настройки режимов") {
             dlg.dismiss()
             startActivity(Intent(this, SettingsActivity::class.java)
-                .putExtra(SettingsActivity.EXTRA_TAB, if (app.config.mode == Mode.SAFE) 2 else 1))
+                .putExtra(SettingsActivity.EXTRA_TAB, if (app.config.mode == Mode.SAFE) SettingsActivity.TAB_SAFE else SettingsActivity.TAB_SLEEP))
         })
         dlg = android.app.AlertDialog.Builder(this).setTitle("Режим наблюдения").setView(col).create()
         dlg.setOnShowListener { (first ?: col.getChildAt(0)).requestFocus() }
@@ -457,8 +461,8 @@ class MainActivity : Activity() {
     private val hidePanel = Runnable { if (!panel.hasFocus()) return@Runnable; panel.visibility = View.GONE; statusText.requestFocus() }
 
     private fun showPanel() {
-        if (panel.visibility != View.VISIBLE) { panel.visibility = View.VISIBLE; btnAnalysis.requestFocus() }
-        if (!panel.hasFocus()) btnAnalysis.requestFocus()
+        if (panel.visibility != View.VISIBLE) { panel.visibility = View.VISIBLE; btnPower.requestFocus() }
+        if (!panel.hasFocus()) btnPower.requestFocus()
         ui.removeCallbacks(hidePanel)
         ui.postDelayed(hidePanel, 10_000)
     }

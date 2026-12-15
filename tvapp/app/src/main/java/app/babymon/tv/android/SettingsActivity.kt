@@ -9,6 +9,7 @@ import android.provider.Settings
 import android.view.View
 import android.view.ViewGroup
 import android.widget.EditText
+import android.widget.HorizontalScrollView
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
@@ -18,8 +19,10 @@ import app.babymon.tv.core.Mode
 
 /**
  * Все настройки — на экране ТВ, управление пультом. Вкладки:
- *  «Общие» — по разделам (камера, уведомления, Telegram, звук, комнаты, нейросеть, нагрузка);
- *  «Сон» и «Безопасная зона» — настройки каждого режима.
+ *  «Камера» — адрес и учётная запись, комнаты, поворот;
+ *  «Уведомления» — окно на ТВ / тревога на телефоне, Telegram, плач;
+ *  «Сон» и «Безопасная зона» — настройки каждого режима;
+ *  «Система» — подключение телефона, синхронизация, нейросеть, нагрузка, версия.
  * Изменения во всех вкладках применяются одной кнопкой «Сохранить».
  */
 class SettingsActivity : Activity() {
@@ -43,19 +46,24 @@ class SettingsActivity : Activity() {
         super.onCreate(savedInstanceState)
         draft = BabymonApp.of(this).config
 
-        val general = page(); val sleep = page(); val safe = page()
-        buildGeneral(general); buildSleep(sleep); buildSafe(safe)
+        val camera = page(); val alerts = page(); val sleep = page(); val safe = page(); val system = page()
+        buildCamera(camera); buildAlerts(alerts); buildSleep(sleep); buildSafe(safe); buildSystem(system)
 
         val tabBar = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; setPadding(0, 0, 0, Ui.dp(context, 12)) }
-        val names = if (Platform.tv) listOf("⚙ Общие", "🌙 Режим «Сон»", "🛡 Режим «Безопасная зона»")
-            else listOf("⚙ Общие", "🌙 Сон", "🛡 Безоп. зона")
-        listOf(names[0] to general, names[1] to sleep, names[2] to safe).forEachIndexed { i, (name, content) ->
-            val b = Ui.button(this, name) { showTab(i) }
+        val names = if (Platform.tv) listOf("📷 Камера", "🔔 Уведомления", "🌙 Сон", "🛡 Безопасная зона", "⚙ Система")
+            else listOf("📷 Камера", "🔔 Уведомления", "🌙 Сон", "🛡 Безоп. зона", "⚙ Система")
+        listOf(camera, alerts, sleep, safe, system).forEachIndexed { i, content ->
+            val b = Ui.button(this, names[i]) { showTab(i) }
             if (i > 0) tabBar.addView(gap())
-            if (Platform.phone) { b.textSize = 14f; b.setPadding(Ui.dp(this, 6), b.paddingTop, Ui.dp(this, 6), b.paddingBottom)
-                tabBar.addView(b, LinearLayout.LayoutParams(0, -2, 1f)) }
-            else tabBar.addView(b)
+            if (Platform.phone) { b.textSize = 14f; b.setPadding(Ui.dp(this, 8), b.paddingTop, Ui.dp(this, 8), b.paddingBottom) }
+            tabBar.addView(b)
             tabs.add(b to content)
+        }
+        // вкладок пять — на узком экране строку листаем вбок
+        val tabScroll = HorizontalScrollView(this).apply {
+            isHorizontalScrollBarEnabled = false; isFocusable = false
+            descendantFocusability = ViewGroup.FOCUS_AFTER_DESCENDANTS
+            addView(tabBar)
         }
         scroll = ScrollView(this).apply {
             isFocusable = false; descendantFocusability = ViewGroup.FOCUS_AFTER_DESCENDANTS
@@ -70,9 +78,9 @@ class SettingsActivity : Activity() {
             if (Platform.tv) { addView(gap()); addView(Ui.hint(context, "Сохранение применяет изменения всех вкладок")) }
         }
         setContentView(Ui.screen(this).apply {
-            addView(tabBar); addView(scroll); addView(buttons)
+            addView(tabScroll); addView(scroll); addView(buttons)
         })
-        // вкладка текущего режима — по запросу (из главного экрана), иначе «Общие»
+        // вкладка текущего режима — по запросу (из главного экрана), иначе «Камера»
         showTab(intent.getIntExtra(EXTRA_TAB, 0))
         tabs[currentTab].first.post { tabs[currentTab].first.requestFocus() }
     }
@@ -88,13 +96,8 @@ class SettingsActivity : Activity() {
         scroll.scrollTo(0, 0)
     }
 
-    // ---------------- «Общие» ----------------
-    private fun buildGeneral(col: LinearLayout) {
-        if (Platform.tv) {
-            col.addView(Ui.button(this, "📱 Подключить телефон по QR-коду") { openPairing() })
-            col.addView(Ui.hint(this, "Токен Telegram-бота и логин/пароль камеры вводятся на телефоне, без пульта."))
-        }
-
+    // ---------------- «Камера» ----------------
+    private fun buildCamera(col: LinearLayout) {
         col.addView(Ui.title(this, "Камера"))
         camStatus = Ui.hint(this, "")
         col.addView(camStatus)
@@ -102,25 +105,7 @@ class SettingsActivity : Activity() {
         Ui.textField(this, "Логин учётной записи камеры", draft.cameraUser).let { (row, e) -> user = e; col.addView(row) }
         Ui.textField(this, "Пароль учётной записи камеры", draft.cameraPass, password = true).let { (row, e) -> pass = e; col.addView(row) }
         col.addView(Ui.hint(this, "Tapo: камера → ⚙ → Расширенные настройки → Учётная запись камеры." +
-            Platform.pick(" Логин и пароль удобнее ввести с телефона: кнопка «Подключить телефон» вверху.", "")))
-
-        if (Platform.tv) buildTvAlerts(col) else buildPhoneAlerts(col)
-
-        buildTelegram(if (Platform.tv) col else LinearLayout(this))   // на телефоне Telegram не нужен — поля не показываем
-
-        col.addView(Ui.title(this, "Синхронизация устройств"))
-        col.addView(Ui.hint(this, "ТВ и телефоны в одной Wi-Fi держат одинаковые камеру, комнаты с зонами и настройки режимов: " +
-            "поменяли на одном — появится на остальных. Выключенное устройство получит изменения при следующем запуске."))
-        syncStatus = Ui.hint(this, "").apply { setTextColor(0xFFE0E4EC.toInt()) }
-        col.addView(syncStatus)
-        col.addView(Ui.button(this, "Связать с другим устройством") { SyncDialogs.link(this) { recreate() } }.withTopMargin())
-        col.addView(Ui.button(this, "Отвязать устройство") { SyncDialogs.unlink(this) {} }.withTopMargin())
-
-        col.addView(Ui.title(this, "Звук и плач"))
-        col.addView(Ui.toggle(this, "Уведомлять о плаче (по звуку с камеры)", draft.cryDetect) { draft = draft.copy(cryDetect = it) })
-        col.addView(Ui.toggle(this, "Не уведомлять о плаче, пока рядом взрослый", draft.cryIgnoreIfAdult) { draft = draft.copy(cryIgnoreIfAdult = it) })
-        col.addView(Ui.hint(this, "Работает в обоих режимах. Громкий высокий голос малыша дольше 3 секунд за 10 — уведомление, " +
-            "даже если его не видно в темноте. Нужен включённый микрофон камеры (приложение Tapo → «Микрофон»)."))
+            Platform.pick(" Логин и пароль удобнее ввести с телефона: вкладка «Система» → «Подключить телефон по QR-коду».", "")))
 
         col.addView(Ui.title(this, "Комнаты"))
         col.addView(Ui.toggle(this, "Узнавать комнату по картинке с камеры", draft.autoRoom) { draft = draft.copy(autoRoom = it) })
@@ -140,6 +125,36 @@ class SettingsActivity : Activity() {
             else { Toast.makeText(this, "Поворачиваю…", Toast.LENGTH_SHORT).show()
                 ptz.alignNow { Toast.makeText(this, it.replaceFirstChar { c -> c.uppercase() }, Toast.LENGTH_LONG).show() } }
         })
+    }
+
+    // ---------------- «Уведомления» ----------------
+    private fun buildAlerts(col: LinearLayout) {
+        if (Platform.tv) buildTvAlerts(col) else buildPhoneAlerts(col)
+
+        buildTelegram(if (Platform.tv) col else LinearLayout(this))   // на телефоне Telegram не нужен — поля не показываем
+
+        col.addView(Ui.title(this, "Звук и плач"))
+        col.addView(Ui.toggle(this, "Уведомлять о плаче (по звуку с камеры)", draft.cryDetect) { draft = draft.copy(cryDetect = it) })
+        col.addView(Ui.toggle(this, "Не уведомлять о плаче, пока рядом взрослый", draft.cryIgnoreIfAdult) { draft = draft.copy(cryIgnoreIfAdult = it) })
+        col.addView(Ui.hint(this, "Работает в обоих режимах. Громкий высокий голос малыша дольше 3 секунд за 10 — уведомление, " +
+            "даже если его не видно в темноте. Нужен включённый микрофон камеры (приложение Tapo → «Микрофон»)."))
+    }
+
+    // ---------------- «Система» ----------------
+    private fun buildSystem(col: LinearLayout) {
+        if (Platform.tv) {
+            col.addView(Ui.title(this, "Телефон"))
+            col.addView(Ui.button(this, "📱 Подключить телефон по QR-коду") { openPairing() })
+            col.addView(Ui.hint(this, "Токен Telegram-бота и логин/пароль камеры вводятся на телефоне, без пульта."))
+        }
+
+        col.addView(Ui.title(this, "Синхронизация устройств"))
+        col.addView(Ui.hint(this, "ТВ и телефоны в одной Wi-Fi держат одинаковые камеру, комнаты с зонами и настройки режимов: " +
+            "поменяли на одном — появится на остальных. Выключенное устройство получит изменения при следующем запуске."))
+        syncStatus = Ui.hint(this, "").apply { setTextColor(0xFFE0E4EC.toInt()) }
+        col.addView(syncStatus)
+        col.addView(Ui.button(this, "Связать с другим устройством") { SyncDialogs.link(this) { recreate() } }.withTopMargin())
+        col.addView(Ui.button(this, "Отвязать устройство") { SyncDialogs.unlink(this) {} }.withTopMargin())
 
         col.addView(Ui.title(this, "Распознавание взрослых и кошек"))
         col.addView(Ui.toggle(this, "Нейросеть: не путать взрослых и кошек с малышом", draft.detectorEnabled) { draft = draft.copy(detectorEnabled = it) })
@@ -158,6 +173,8 @@ class SettingsActivity : Activity() {
 
     private fun buildTelegram(col: LinearLayout) {
         col.addView(Ui.title(this, "Telegram"))
+        col.addView(Ui.toggle(this, "Отправлять уведомления в Telegram", draft.telegramAlerts) { draft = draft.copy(telegramAlerts = it) })
+        col.addView(Ui.hint(this, "Выключено — тревоги, плач и сообщения о камере в Telegram не приходят. Бот при этом отвечает на команды (/snap, /status)."))
         Ui.textField(this, "Токен бота (от @BotFather)", draft.telegramToken).let { (row, e) -> token = e; col.addView(row) }
         Ui.textField(this, "chat_id получателей (через запятую)", draft.telegramChatIds.joinToString(", "), number = true).let { (row, e) -> chats = e; col.addView(row) }
         chatHint = Ui.hint(this, "Сохраните токен, напишите боту /start — здесь появится ваш chat_id")
@@ -335,6 +352,8 @@ class SettingsActivity : Activity() {
 
     companion object {
         const val EXTRA_TAB = "tab"
+        const val TAB_SLEEP = 2
+        const val TAB_SAFE = 3
         // «Чувствительность» 1..10 ↔ доля кадра с движением малыша (0.6% … 0.06%)
         fun pixelRatioOf(s: Double) = (0.0066 - 0.0006 * s).toFloat()
         fun sensitivityOf(r: Float) = ((0.0066 - r) / 0.0006).coerceIn(1.0, 10.0).let { Math.round(it).toDouble() }
