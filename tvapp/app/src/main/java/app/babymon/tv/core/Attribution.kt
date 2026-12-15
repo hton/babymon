@@ -10,26 +10,84 @@ class SceneObjects(
 )
 
 /**
- * Раскладывает находки YOLO. Человек — взрослый, если он высокий или вне зон малыша.
- * Без заданных зон отличить малыша от сидящего взрослого нельзя — тогда все люди считаются взрослыми.
+ * Раскладывает находки YOLO на взрослых, малышей и животных.
+ *
+ * По одному размеру рамки взрослого от малыша не отличить: полулежащий взрослый за малышом и ползущий
+ * ближе к камере малыш бывают одной высоты, а сама высота зависит от расстояния до камеры. Поэтому:
+ *  1. стоящий (выше STANDING кадра) — взрослый;
+ *  2. двое рядом (рамки касаются) и один заметно крупнее (площадь в PAIR_RATIO раз) — крупный взрослый,
+ *     меньший — малыш (если он невысокий; в «Сне» — ещё и в зоне малыша);
+ *  3. один: там же, где недавно (MEMORY_SEC) был малыш, и невысокий — малыш (малыш на месте, взрослый
+ *     рядом нейросетью не найден);
+ *  4. иначе: выше adultMinHeight — взрослый. Ниже: в «Безопасной зоне» (babyAnywhere: малыш бодрствует,
+ *     зоны — опасные, не его) — малыш, лучше лишняя тревога, чем пропущенная; в «Сне» — малыш, только если
+ *     он в зоне сна (маленький вне её — взрослый вдалеке). Без зон в «Сне» все люди — взрослые.
+ * Помнит последнюю рамку малыша — один экземпляр на наблюдение, вызывается из одного потока.
  */
-fun splitDetections(
-    dets: List<Detection>, frameW: Int, frameH: Int, zones: ByteArray, zw: Int, zh: Int, zonesDefined: Boolean,
-    animalClasses: List<String>, adultMinHeight: Float, babyInsideMin: Float = 0.6f,
-): SceneObjects {
-    val adults = ArrayList<Detection>(); val animals = ArrayList<Detection>(); val babies = ArrayList<Detection>()
-    for (d in dets) {
-        when {
-            d.label in animalClasses -> animals.add(d)
-            d.label == "person" -> {
-                val height = (d.y2 - d.y1) / frameH
-                if (zonesDefined && height < adultMinHeight && insideFraction(d, frameW, frameH, zones, zw, zh) >= babyInsideMin)
-                    babies.add(d) else adults.add(d)
-            }
+class PersonSplitter {
+    private var lastBaby: Detection? = null
+    private var lastBabyTs = Double.NEGATIVE_INFINITY
+
+    fun split(
+        ts: Double, dets: List<Detection>, frameW: Int, frameH: Int, zones: ByteArray, zw: Int, zh: Int, zonesDefined: Boolean,
+        animalClasses: List<String>, adultMinHeight: Float, babyAnywhere: Boolean = false, babyInsideMin: Float = 0.6f,
+    ): SceneObjects {
+        val animals = dets.filter { it.label in animalClasses }
+        val people = dets.filter { it.label == "person" }
+        fun h(d: Detection) = (d.y2 - d.y1) / frameH
+        fun area(d: Detection) = (d.x2 - d.x1) * (d.y2 - d.y1)
+        fun inZone(d: Detection) = zonesDefined && insideFraction(d, frameW, frameH, zones, zw, zh) >= babyInsideMin
+        fun mayBeBaby(d: Detection) = h(d) < BABY_MAX && (babyAnywhere || inZone(d))
+        val role = HashMap<Detection, Boolean>()   // true — малыш
+        for (d in people) if (h(d) >= STANDING) role[d] = false
+        // двое рядом: крупный — взрослый, меньший — малыш
+        val sitting = people.filter { it !in role }.sortedByDescending { area(it) }
+        for (i in sitting.indices) for (j in i + 1 until sitting.size) {
+            val a = sitting[i]; val b = sitting[j]
+            if (!touch(a, b) || area(a) < PAIR_RATIO * area(b)) continue
+            if (a !in role) role[a] = false
+            if (b !in role) role[b] = mayBeBaby(b)
+        }
+        val memory = lastBaby?.takeIf { ts - lastBabyTs <= MEMORY_SEC }
+        for (d in people) if (d !in role) role[d] = when {
+            memory != null && overlap(d, memory) >= MEMORY_OVERLAP && h(d) < BABY_MAX -> babyAnywhere || zonesDefined
+            h(d) >= adultMinHeight -> false
+            else -> babyAnywhere || inZone(d)
+        }
+        val babies = people.filter { role[it] == true }
+        val adults = people.filter { role[it] != true }
+        babies.maxByOrNull { it.conf }?.let { lastBaby = it; lastBabyTs = ts }
+        return SceneObjects(adults, animals, babies)
+    }
+
+    companion object {
+        const val STANDING = 0.45f
+        const val BABY_MAX = 0.35f
+        const val PAIR_RATIO = 1.3f
+        const val MEMORY_SEC = 10.0
+        const val MEMORY_OVERLAP = 0.3f
+
+        /** Рамки касаются или почти (зазор меньше четверти высоты меньшей). */
+        private fun touch(a: Detection, b: Detection): Boolean {
+            val gap = 0.25f * minOf(a.y2 - a.y1, b.y2 - b.y1)
+            return a.x1 - gap < b.x2 && b.x1 - gap < a.x2 && a.y1 - gap < b.y2 && b.y1 - gap < a.y2
+        }
+
+        /** Доля меньшей рамки, накрытая другой. */
+        private fun overlap(a: Detection, b: Detection): Float {
+            val ix = maxOf(0f, minOf(a.x2, b.x2) - maxOf(a.x1, b.x1)); val iy = maxOf(0f, minOf(a.y2, b.y2) - maxOf(a.y1, b.y1))
+            val m = minOf((a.x2 - a.x1) * (a.y2 - a.y1), (b.x2 - b.x1) * (b.y2 - b.y1))
+            return if (m <= 0f) 0f else ix * iy / m
         }
     }
-    return SceneObjects(adults, animals, babies)
 }
+
+/** Разбор одной находки без памяти (для тестов и разовых снимков). */
+fun splitDetections(
+    dets: List<Detection>, frameW: Int, frameH: Int, zones: ByteArray, zw: Int, zh: Int, zonesDefined: Boolean,
+    animalClasses: List<String>, adultMinHeight: Float, babyInsideMin: Float = 0.6f, babyAnywhere: Boolean = false,
+): SceneObjects = PersonSplitter().split(0.0, dets, frameW, frameH, zones, zw, zh, zonesDefined, animalClasses,
+    adultMinHeight, babyAnywhere, babyInsideMin)
 
 private fun insideFraction(d: Detection, fw: Int, fh: Int, zones: ByteArray, zw: Int, zh: Int): Float {
     val x1 = (d.x1 / fw * zw).toInt().coerceIn(0, zw); val x2 = (d.x2 / fw * zw).toInt().coerceIn(0, zw)

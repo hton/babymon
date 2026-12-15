@@ -124,6 +124,31 @@ class CoreTest {
         assertEquals(3, noZones.adults.size); assertEquals(0, noZones.babies.size)
     }
 
+    @Test fun personSplitterRealScenes() {
+        // рамки — с кадров камеры (доли кадра 640×360); «Безопасная зона», опасная зона у правого края
+        fun d(x1: Float, y1: Float, x2: Float, y2: Float, c: Float = .6f) = Detection("person", c, x1 * 640, y1 * 360, x2 * 640, y2 * 360)
+        val danger = Masks.fromPolygons(640, 360, listOf(Config.poly(0.9f, 0f, 1f, 0f, 1f, 1f, 0.9f, 1f)), false)
+        val h = Config().adultMinHeight
+        fun safe(sp: PersonSplitter, t: Double, vararg ds: Detection) =
+            sp.split(t, ds.toList(), 640, 360, danger, 640, 360, true, listOf("cat"), h, babyAnywhere = true)
+        // взрослый полулёжа за малышом и малыш ближе к камере — почти одной высоты (0.26), взрослый шире
+        val adult = d(0.49f, 0.43f, 0.79f, 0.69f); val baby = d(0.50f, 0.61f, 0.71f, 0.87f)
+        safe(PersonSplitter(), 0.0, adult, baby).let { assertEquals(listOf(adult), it.adults); assertEquals(listOf(baby), it.babies) }
+        // тот же взрослый один (малыша нейросеть не нашла) — взрослый, а не малыш (ошибка 0.8.19)
+        safe(PersonSplitter(), 0.0, d(0.49f, 0.41f, 0.78f, 0.70f)).let { assertEquals(1, it.adults.size); assertEquals(0, it.babies.size) }
+        // стоящий взрослый
+        safe(PersonSplitter(), 0.0, d(0.76f, 0.03f, 0.87f, 0.60f)).let { assertEquals(1, it.adults.size) }
+        // малыш один ползёт вне опасной зоны (0.22) — малыш; привстал там же (0.30) — по памяти всё ещё малыш
+        val sp = PersonSplitter()
+        assertEquals(1, safe(sp, 0.0, d(0.36f, 0.60f, 0.58f, 0.82f)).babies.size)
+        assertEquals(1, safe(sp, 5.0, d(0.36f, 0.55f, 0.60f, 0.85f)).babies.size)
+        // память — 10 с: через 20 с такая же рамка без подтверждения — взрослый
+        assertEquals(1, safe(PersonSplitter().also { safe(it, 0.0, d(0.36f, 0.60f, 0.58f, 0.82f)) }, 20.0, d(0.36f, 0.55f, 0.60f, 0.85f)).adults.size)
+        // «Сон»: невысокий вне зоны сна — взрослый вдалеке (зона сна здесь — правый край)
+        val sleep = PersonSplitter().split(0.0, listOf(d(0.36f, 0.60f, 0.58f, 0.82f)), 640, 360, danger, 640, 360, true, listOf("cat"), h)
+        assertEquals(0, sleep.babies.size)
+    }
+
     @Test fun excludesAdultBlobKeepsBaby() {
         val at = MotionAttributor(GridMask(), GridMask(), minBlobPx = 5, margin = 0f, maxBlobRatio = 1f, edgeBlobRatio = 1f, disturbRatio = 1f)
         at.update(0.0, SceneObjects(adults = listOf(Detection("person", .9f, 50f, 25f, 100f, 150f))), W, H)

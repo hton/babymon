@@ -78,7 +78,8 @@ data class Config(
     val detectConf: Float = 0.3f,
     val holdSec: Double = 3.0,
     val margin: Float = 0.15f,
-    val adultMinHeight: Float = 0.22f,
+    /** Одиночный человек выше этой доли кадра (и не там, где недавно был малыш) — взрослый. См. PersonSplitter. */
+    val adultMinHeight: Float = 0.25f,
     val animalClasses: List<String> = listOf("cat", "dog", "bird"),
 
     // Telegram

@@ -70,12 +70,14 @@ class Monitor(val cfg: Config, private val listener: Listener) {
     /** Нашли взрослого — с этого момента движение было его (применяется в потоке анализа). */
     @Volatile private var forgetSince = Double.NaN
     private var waitingSince = -1e9
+    /** Кто из людей малыш — с памятью, где он был (вызывается только из потока нейросети). */
+    private val persons = PersonSplitter()
 
     fun onDetections(ts: Double, dets: List<Detection>, frameW: Int, frameH: Int, mw: Int, mh: Int) {
         lastDetDoneTs = ts
         attributor.masksFor(mw, mh)
-        val o = splitDetections(dets, frameW, frameH, attributor.zonesMask, mw, mh, attributor.zonesDefined,
-            cfg.animalClasses, cfg.adultMinHeight)
+        val o = persons.split(ts, dets, frameW, frameH, attributor.zonesMask, mw, mh, attributor.zonesDefined,
+            cfg.animalClasses, cfg.adultMinHeight, babyAnywhere = cfg.mode == Mode.SAFE)
         lastObjects = o
         // рамка живёт holdSec от прихода ответа, а не от кадра (нейросеть думает 1,5–2 с)
         attributor.update(maxOf(ts, lastFrameTs), o, frameW, frameH)
