@@ -36,6 +36,32 @@ class SyncTest {
         assertEquals(a.merge(b).sections, b.merge(a).sections)
     }
 
+    @Test fun sameDataInOtherFieldOrderIsNotAChange() {
+        // Mac и Android пишут поля JSON в разном порядке — это не изменение, обмен не должен идти по кругу
+        val tv = doc("sleep" to s(10, "{\"activeSec\":4,\"suppress\":10.0,\"x\":[1,\"a\"]}"))
+        val mac = doc("sleep" to s(10, "{\"x\":[1.0,\"a\"],\"suppress\":10,\"activeSec\":4.0}"))
+        assertTrue(SyncDoc.same(tv.sections["sleep"]!!.data, mac.sections["sleep"]!!.data))
+        assertEquals(emptySet<String>(), tv.changedIn(tv.merge(mac)))
+        assertEquals(emptySet<String>(), mac.changedIn(mac.merge(tv)))
+        assertFalse(SyncDoc.same("{\"a\":1}", "{\"a\":2}"))
+        // разные данные при равном времени — одинаковый выбор на обоих устройствах
+        val a = doc("k" to s(5, "{\"b\":1,\"a\":2}")); val b = doc("k" to s(5, "{\"a\":1}"))
+        assertTrue(SyncDoc.same(a.merge(b).sections["k"]!!.data, b.merge(a).sections["k"]!!.data))
+    }
+
+    @Test fun freshlyLinkedDeviceDoesNotOverrideRooms() {
+        // после «Связать» части с v=0: даже если свои данные отличаются, время не ставится до первого обмена
+        val placeholder = s(0, null)
+        assertEquals(0L, SyncDoc.nextVersion(placeholder, upgraded = false, now = 1000) { 1000 })
+        val mine = doc("views:Спальня" to s(0, "old"))
+        val other = doc("views:Спальня" to s(500, "new"))
+        assertEquals("new", mine.merge(other).sections["views:Спальня"]!!.data)
+        // обычная правка — новое время; новая версия приложения — прежнее; новая часть — от first()
+        assertEquals(1000L, SyncDoc.nextVersion(s(10, "a"), false, 1000) { 0 })
+        assertEquals(10L, SyncDoc.nextVersion(s(10, "a"), true, 1000) { 0 })
+        assertEquals(77L, SyncDoc.nextVersion(null, false, 1000) { 77 })
+    }
+
     @Test fun encodeRoundTrip() {
         val d = doc("camera" to s(1, "{\"pass\":\"p@ss\\tx\"}\nline"), "room:Детская" to s(2, null))
         assertEquals(d.sections, SyncDoc.decode(d.encode()).sections)

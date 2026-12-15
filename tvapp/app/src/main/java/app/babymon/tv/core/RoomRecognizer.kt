@@ -95,6 +95,12 @@ class RoomRecognizer(var current: String, private val onEvent: (Event) -> Unit) 
     /** Отпечатки комнат: имя → до MAX_FP вариантов (день, вечер, ИК…). */
     var rooms: MutableMap<String, MutableList<FloatArray>> = mutableMapOf()
     var autoSwitch = true
+    /**
+     * При запуске: до holdUntil (или пока ready() не скажет «готово») комнату по картинке не решаем —
+     * ждём первого обмена с другими устройствами: камеру могли перенести, а новая комната уже заведена там.
+     */
+    @Volatile var holdUntil = Double.NEGATIVE_INFINITY
+    @Volatile var ready: () -> Boolean = { true }
     /** Последний спокойный кадр — для сохранения отпечатка, когда пользователь сохраняет зоны. */
     @Volatile var lastQuiet: FloatArray? = null; private set
     /** Когда снят lastQuiet (секунды, те же часы, что ts). */
@@ -142,6 +148,7 @@ class RoomRecognizer(var current: String, private val onEvent: (Event) -> Unit) 
         if (own.isNullOrEmpty() && pendingSince.isNaN()) { learn(ts, fp); return }   // у комнаты ещё нет отпечатка
 
         if (!pendingSince.isNaN()) {
+            if (ts < holdUntil && !ready()) return
             if (ts - pendingSince < SETTLE_SEC) return
             if (ts - pendingSince > GIVE_UP_SEC) { pendingSince = Double.NaN; return }
             val d = decide(fp, colorful)
@@ -231,5 +238,7 @@ class RoomRecognizer(var current: String, private val onEvent: (Event) -> Unit) 
         const val CONFIRM_SEC = 5.0
         const val GIVE_UP_SEC = 180.0
         const val CHECK_EVERY_SEC = 30.0
+        /** Сколько при запуске ждать обмена с другими устройствами, прежде чем решать, где камера. */
+        const val SYNC_WAIT_SEC = 15.0
     }
 }

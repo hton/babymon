@@ -70,10 +70,13 @@ class SyncManager(private val app: AppState, private val prefs: Prefs) {
     @Volatile private var pairUntil = 0L
     @Volatile private var pendingPeer: Peer? = null
     @Volatile var onPaired: ((String) -> Unit)? = null
+    /** После запуска уже был обмен с другим устройством (или связанных нет) — можно самим решать, где камера. */
+    @Volatile var startupSynced = false; private set
 
     fun start() {
         PtzLeader.myId = myId; PtzLeader.myKind = "mac"; PtzLeader.started()
         loadPeers()
+        if (peers.isEmpty()) startupSynced = true
         exec.execute {
             runCatching { snapshot() }.onFailure { Logger.e(TAG, "snapshot", it) }
             startServer()
@@ -137,12 +140,8 @@ class SyncManager(private val app: AppState, private val prefs: Prefs) {
         val upgraded = prefs.getInt("fmt", 0) != Version.build
         for ((k, d) in local) {
             val cur = s[k]
-            if (cur?.data != d) {
-                val v = when {
-                    upgraded && cur != null -> cur.v
-                    cur == null -> RoomParts.firstVersion(k, doc.sections, now)   // новая часть комнаты — метка её записи
-                    else -> maxOf(now, cur.v + 1)
-                }
+            if (!SyncDoc.same(cur?.data, d)) {
+                val v = SyncDoc.nextVersion(cur, upgraded, now) { RoomParts.firstVersion(k, doc.sections, now) }
                 s[k] = SyncDoc.Section(v, d); changed = true
             }
         }
@@ -159,6 +158,7 @@ class SyncManager(private val app: AppState, private val prefs: Prefs) {
     /** Слить пришедшее и применить у себя то, что победило. Только в потоке exec. */
     private fun mergeIn(remote: SyncDoc) {
         snapshot()
+        startupSynced = true
         val merged = doc.merge(remote)
         val changed = doc.changedIn(merged)
         if (changed.isEmpty()) return

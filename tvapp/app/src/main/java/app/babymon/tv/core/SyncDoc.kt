@@ -27,16 +27,59 @@ class SyncDoc(val sections: Map<String, Section> = emptyMap()) {
         return SyncDoc(out)
     }
 
-    /** Части, которые в merged отличаются от этого документа (их надо применить локально). */
-    fun changedIn(merged: SyncDoc): Set<String> = merged.sections.filter { (k, s) -> sections[k] != s }.keys
+    /** Части, данные которых в merged отличаются от этого документа (их надо применить локально). */
+    fun changedIn(merged: SyncDoc): Set<String> = merged.sections.filter { (k, s) -> !same(sections[k]?.data, s.data) || (k !in sections) }.keys
 
     fun encode(): String = sections.entries.sortedBy { it.key }.joinToString("\n") { (k, s) ->
         b64(k) + "\t" + s.v + "\t" + (s.data?.let { b64(it) } ?: "-")
     }
 
     companion object {
+        // при равном времени одинаковые по смыслу данные не «побеждают» друг друга (иначе устройства с разным
+        // порядком полей в JSON бесконечно пересылали бы одно и то же); разные — выбор по каноничной записи
         private fun wins(a: Section, b: Section): Boolean =
-            a.v > b.v || (a.v == b.v && (a.data ?: "") > (b.data ?: ""))
+            a.v > b.v || (a.v == b.v && !same(a.data, b.data) && canon(a.data) > canon(b.data))
+
+        /**
+         * Время для части, данные которой поменялись на этом устройстве.
+         * upgraded — новая версия приложения (новые поля — не правка человека): время прежнее.
+         * v == 0 — только что связали: до первого обмена своё остаётся «старее» любого чужого,
+         * иначе комнаты этого устройства перебили бы данные того, к которому подключились.
+         * Новая часть — first() (метка записи её комнаты), иначе — сейчас.
+         */
+        fun nextVersion(cur: Section?, upgraded: Boolean, now: Long, first: () -> Long): Long = when {
+            cur == null -> first()
+            upgraded || cur.v == 0L -> cur.v
+            else -> maxOf(now, cur.v + 1)
+        }
+
+        /** Одинаковые данные части: JSON сравнивается по смыслу — порядок полей и запись чисел не важны. */
+        fun same(a: String?, b: String?): Boolean = a == b || (a != null && b != null && canon(a) == canon(b))
+
+        /** Каноничная запись JSON: поля по алфавиту, числа одинаково. Не JSON — как есть. */
+        fun canon(s: String?): String {
+            if (s == null) return ""
+            val v = runCatching { MiniJson.parse(s) }.getOrElse { return s }
+            return StringBuilder().also { write(it, v) }.toString()
+        }
+
+        private fun write(sb: StringBuilder, v: Any?) {
+            when (v) {
+                null -> sb.append("null")
+                is Map<*, *> -> { sb.append('{'); v.entries.sortedBy { it.key.toString() }.forEachIndexed { i, e ->
+                    if (i > 0) sb.append(','); str(sb, e.key.toString()); sb.append(':'); write(sb, e.value) }; sb.append('}') }
+                is List<*> -> { sb.append('['); v.forEachIndexed { i, x -> if (i > 0) sb.append(','); write(sb, x) }; sb.append(']') }
+                is String -> str(sb, v)
+                is Double -> sb.append(if (v == Math.rint(v) && Math.abs(v) < 1e15) v.toLong().toString() else v.toString())
+                else -> sb.append(v.toString())
+            }
+        }
+
+        private fun str(sb: StringBuilder, s: String) {
+            sb.append('"')
+            for (c in s) when (c) { '"' -> sb.append("\\\""); '\\' -> sb.append("\\\\"); else -> sb.append(c) }
+            sb.append('"')
+        }
 
         private fun b64(s: String) = Base64.getEncoder().encodeToString(s.toByteArray(Charsets.UTF_8))
         private fun unb64(s: String) = String(Base64.getDecoder().decode(s), Charsets.UTF_8)

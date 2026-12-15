@@ -40,6 +40,7 @@ fun main() {
     app.engine = engine
     val sync = SyncManager(app, Prefs(File(AppDir.root, "sync.json")))
     store.onChange = { sync.localChanged() }
+    engine.syncReady = { sync.startupSynced }
     val awake = KeepAwake()
 
     SwingUtilities.invokeLater {

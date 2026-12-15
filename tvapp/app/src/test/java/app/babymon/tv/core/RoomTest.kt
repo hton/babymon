@@ -123,6 +123,29 @@ class RoomTest {
         assertTrue(events.none { it is RoomRecognizer.Event.NewPlace || it is RoomRecognizer.Event.Shifted })
     }
 
+    @Test fun startupWaitsForSyncBeforeDecidingRoom() {
+        // камеру перенесли; пока не было обмена с другими устройствами, о «новом месте» не сообщаем
+        // (в тесте окно 30 с — длиннее обычного решения, ~16 с)
+        val HOLD = 30.0
+        val known = ByteArray(320 * 180) { i -> ((i % 320) / 3 + (i / 320) / 2).toByte() }
+        val other = ByteArray(320 * 180) { i -> (if (((i % 320) / 20 + (i / 320) / 20) % 2 == 0) 30 else 220).toByte() }
+        fun go(ready: () -> Boolean): List<Pair<Double, RoomRecognizer.Event>> {
+            val ev = ArrayList<Pair<Double, RoomRecognizer.Event>>()
+            var t = 0.0
+            val rec = RoomRecognizer("Детская") { ev.add(t to it) }
+            rec.rooms = mutableMapOf("Детская" to mutableListOf(SceneFingerprint.compute(known, 320, 180)))
+            rec.checkOnStart(0.0)
+            rec.holdUntil = HOLD; rec.ready = ready
+            while (t < 60) { rec.onFrame(t, other, 320, 180, quiet = true, reset = false, colorful = true); t += 0.5 }
+            return ev
+        }
+        val waiting = go { false }
+        assertTrue("ждём «новое место»: $waiting", waiting.any { it.second is RoomRecognizer.Event.NewPlace })
+        assertTrue("решение раньше обмена: $waiting", waiting.all { it.first >= HOLD })
+        val synced = go { true }
+        assertTrue("после обмена ждать не нужно: $synced", synced.first().first < HOLD)
+    }
+
     @Test fun periodicCheckEvery30sWithoutSpam() {
         assumeTrue("нет кадров камеры (BABYMON_FRAMES)", dir.isDirectory)
         val events = ArrayList<Pair<Double, RoomRecognizer.Event>>()

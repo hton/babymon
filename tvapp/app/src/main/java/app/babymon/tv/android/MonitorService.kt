@@ -206,6 +206,10 @@ class MonitorService : Service(), Monitor.Listener, PtzController.Host {
         mon.rooms.rooms = app.rooms().associate { it.name to it.fingerprints.toMutableList() }.toMutableMap()
         mon.rooms.autoSwitch = cfg.autoRoom
         if (cfg.autoRoom && !app.skipRoomCheckOnce) mon.rooms.checkOnStart(SystemClock.elapsedRealtime() / 1000.0)
+        if (!app.sync.startupSynced) {
+            mon.rooms.holdUntil = SystemClock.elapsedRealtime() / 1000.0 + RoomRecognizer.SYNC_WAIT_SEC
+            mon.rooms.ready = { app.sync.startupSynced }
+        }
         app.skipRoomCheckOnce = false
         mon.paused = !cfg.monitorOn
         monitor = mon

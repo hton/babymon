@@ -28,6 +28,8 @@ import java.util.concurrent.atomic.AtomicBoolean
  * плач по звуку; поворотная камера; связь с камерой. Работает, пока запущено приложение (окно можно закрыть).
  */
 class Engine(private val app: AppState) : Monitor.Listener, PtzController.Host {
+    /** Был ли после запуска обмен с другими устройствами (ставит Main). */
+    @Volatile var syncReady: () -> Boolean = { true }
 
     /** Куда показывать уведомления: окна приложения (главное, окно поверх всех) и уведомления macOS. */
     interface Ui {
@@ -160,6 +162,10 @@ class Engine(private val app: AppState) : Monitor.Listener, PtzController.Host {
         mon.rooms.rooms = app.rooms().associate { it.name to it.fingerprints.toMutableList() }.toMutableMap()
         mon.rooms.autoSwitch = cfg.autoRoom
         if (cfg.autoRoom && !app.skipRoomCheckOnce) mon.rooms.checkOnStart(monoMs() / 1000.0)
+        if (!syncReady()) {   // при запуске сначала ждём обмена с другими устройствами (до 15 с)
+            mon.rooms.holdUntil = monoMs() / 1000.0 + RoomRecognizer.SYNC_WAIT_SEC
+            mon.rooms.ready = syncReady
+        }
         app.skipRoomCheckOnce = false
         mon.paused = !cfg.monitorOn
         monitor = mon
