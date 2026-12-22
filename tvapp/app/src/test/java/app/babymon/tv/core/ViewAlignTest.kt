@@ -52,6 +52,27 @@ class ViewAlignTest {
         assertTrue(!ViewAlign.match(ref, newBedding(view(100, 50, Random(11))), upper = true).good)
     }
 
+    @Test fun severalRefsPerLight() {
+        val a = view(800, 300); val b = view(100, 50); val c = view(1500, 400); val d = view(400, 500)
+        var v = CamView(0.1f, -0.9f, a)
+        v = v.addRef(true, b).addRef(true, c)
+        assertEquals(3, v.refs(true).size)
+        assertTrue(v.refs(true)[0].contentEquals(c) && v.refs(true)[2].contentEquals(a))
+        v = v.addRef(true, d)                                  // сверх трёх — самый старый уходит
+        assertEquals(listOf(d, c, b).map { it.toList() }, v.refs(true).map { it.toList() })
+        assertTrue(v.refs(false).isEmpty())
+        // хранение: base64 с несколькими вариантами читается обратно
+        val main = ViewAlign.encodeMain(v.thumb); val extra = ViewAlign.encodeExtra(v.thumb)
+        assertEquals(ViewAlign.W * ViewAlign.H, ViewAlign.decode(main)!!.size)   // прежние версии читают «t» как раньше
+        val back = ViewAlign.decodeRefs(main, extra)!!
+        assertEquals(v.refs(true).map { it.toList() }, ViewAlign.split(back).map { it.toList() })
+        assertEquals(1, ViewAlign.split(ViewAlign.decodeRefs(main, "")).size)
+        assertEquals("", ViewAlign.encodeExtra(CamView(0f, 0f, a).thumb))
+        assertEquals(null, ViewAlign.decode(ViewAlign.encode(ByteArray(100))))
+        // ручной сброс — один эталон
+        assertEquals(1, v.withRef(true, a).refs(true).size)
+    }
+
     @Test fun findsShift() {
         val ref = view(800, 300)
         for ((sx, sy) in listOf(0 to 0, 160 to 0, -250 to 40, 60 to -70, 300 to 90)) {

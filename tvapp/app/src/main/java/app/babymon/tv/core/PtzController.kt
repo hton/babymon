@@ -24,8 +24,10 @@ class PtzController(private val host: Host, threads: java.util.concurrent.Thread
         fun setFastFrames(fast: Boolean)
         fun info(msg: String)
         fun roomMatches(): Boolean
-        /** replace — заменить существующий эталон (вид в комнате изменился: постель, вещи). */
-        fun learnRef(colorful: Boolean, thumb: ByteArray, replace: Boolean = false)
+        /** Добавить вариант эталона вида для нынешнего света (свет или обстановка другие, камера на месте). */
+        fun learnRef(colorful: Boolean, thumb: ByteArray)
+        /** В кадре sec секунд не было взрослых и животных (по нейросети; она выключена — true). */
+        fun viewQuiet(sec: Double): Boolean = true
         /** Уменьшенный вид с камеры сейчас и цветной ли он (день) — для эталона. */
         fun currentThumb(): Pair<ByteArray, Boolean>?
         /** Выполнить в главном потоке приложения (через delayMs). */
@@ -155,18 +157,29 @@ class PtzController(private val host: Host, threads: java.util.concurrent.Thread
     private fun maybeLearn(t: CamView, now: Long) {
         if (now - lastChangeAt < 15_000 || now < holdUntil) return
         val (thumb, colorful) = host.currentThumb() ?: return
-        val ref = t.ref(colorful)
-        if (ref == null) { if (host.roomMatches()) host.learnRef(colorful, thumb); return }
-        // эталон совпал только верхом (перестелили постель, вещи на полу): камера на месте — когда в кадре
-        // ничего не движется (два опроса подряд вид тот же), запоминаем новый вид целиком
         val prev = prevThumb; prevThumb = thumb
-        if (!staleRef || prev == null || ViewAlign.same(prev, thumb) < STILL_SAME) return
-        val m = ViewAlign.match(ref, thumb, upper = true)
-        if (!m.good || !m.upper || abs(m.panFix) > 0.01f || abs(m.tiltFix) > 0.03f) return
-        staleRef = false
-        host.learnRef(colorful, thumb, replace = true)
-        host.info("Вид комнаты изменился (постель, вещи) — камера на месте, запомнил новый вид")
+        val refs = t.refs(colorful)
+        // запоминаем: эталона для этого света нет (и комната узнаётся), совпал только верх кадра (перестелили
+        // постель) или ни один эталон не совпал, хотя камера стоит в своих координатах (другой свет: солнце / лампа)
+        if (refs.isEmpty()) { if (!host.roomMatches() && !pendingLearn) return }
+        else if (!staleRef && !pendingLearn) return
+        // в кадре никого: нейросеть 15 с не видела взрослых и животных, и два опроса подряд вид тот же
+        if (!host.viewQuiet(15.0) || prev == null || ViewAlign.same(prev, thumb) < STILL_SAME) return
+        val best = refs.map { ViewAlign.match(it, thumb, upper = true) }.maxByOrNull { it.score }
+        if (best != null && best.good) {
+            if (!best.upper) { staleRef = false; pendingLearn = false; return }        // уже совпадает целиком
+            if (abs(best.panFix) > 0.01f || abs(best.tiltFix) > 0.03f) return          // верх сдвинут — не то место
+        }
+        staleRef = false; pendingLearn = false
+        host.learnRef(colorful, thumb)
+        host.info(if (refs.isEmpty()) "Запомнил вид комнаты для ${if (colorful) "дня" else "ночи"}"
+            else "Свет или обстановка в комнате другие, камера на месте — запомнил ещё один вариант её вида")
     }
+
+    /** Камера в своих координатах, но ни один эталон не совпал: запомнить нынешний вид, когда в кадре станет пусто. */
+    @Volatile private var pendingLearn = false
+    /** Когда обзор не нашёл вид, а камера стояла в своих координатах: повторный обзор по кнопке не раньше 10 мин. */
+    private var failedAtTargetAt = -1_000_000L
 
     /** Последняя сверка совпала только верхней половиной — эталон устарел, обновим, когда всё стихнет. */
     @Volatile private var staleRef = false
@@ -196,20 +209,27 @@ class PtzController(private val host: Host, threads: java.util.concurrent.Thread
             if (moved) goTo(o, t.x, t.y) else { before = null; bigMove = false; cmdAt = monoMs() }
             // эталон для нынешнего света; его нет — встаём по координатам (вид запомним, когда комната узнается)
             val colorful = frame.get()?.third ?: true
-            val ref = t.ref(colorful)
+            val refs = t.refs(colorful)
             // эталоны других комнат для нынешнего света: камеру могли перенести в одну из них
-            val others = host.otherRooms().mapNotNull { (room, v) -> v.ref(colorful)?.let { Candidate(room, it, v) } }
-            if (ref == null && others.isEmpty()) { finish(null, moved, false); return "камера повёрнута (эталона для ${if (colorful) "дня" else "ночи"} пока нет)" }
-            if (ref != null) refine(o, ref, t.x, t.y, t)?.let {
+            val others = host.otherRooms().flatMap { (room, v) -> v.refs(colorful).map { Candidate(room, it, v) } }
+            if (refs.isEmpty() && others.isEmpty()) { finish(null, moved, false); return "камера повёрнута (эталона для ${if (colorful) "дня" else "ночи"} пока нет)" }
+            if (refs.isNotEmpty()) refine(o, refs, t.x, t.y, t)?.let {
                 // без обзора сохранённое положение только подправляем (мелкая неточность возврата), не переносим
                 val keep = abs(it.x - t.x) <= 0.03f && abs(it.y - t.y) <= 0.06f
                 finish(if (keep) it else null, true, false); return "камера в положении режима (${sec(t0)})"
             }
             // вид не тот: обзор (не чаще раза в 10 мин, если не по кнопке)
             if (!force && monoMs() - lastSearchAt < 10 * 60_000L) {
+                if (atTarget(start, t)) pendingLearn = true
                 finish(null, moved, false); return "вид не совпадает с сохранённым"
             }
-            val found = search(o, listOfNotNull(ref?.let { Candidate(null, it, t) }) + others, t.y)
+            // камера уже стояла в своих координатах и недавно обзор ничего не нашёл — не крутим снова
+            if (atTarget(start, t) && monoMs() - failedAtTargetAt < 10 * 60_000L) {
+                pendingLearn = true
+                finish(null, moved, false)
+                return LIGHT_CHANGED
+            }
+            val found = search(o, refs.map { Candidate(null, it, t) } + others, t.y)
             if (found != null) {
                 lastSearchAt = -1_000_000L
                 finish(found.second, true, true, found.first)
@@ -219,6 +239,12 @@ class PtzController(private val host: Host, threads: java.util.concurrent.Thread
             lastSearchAt = monoMs()      // не нашёл: следующий автоматический обзор не раньше чем через 10 мин
             o.moveTo(start.first, start.second); waitStill(o, start.first, start.second)
             moved = true
+            if (atTarget(start, t)) {
+                // стояла в своих координатах: скорее всего, другой свет или обстановка — вид запомним, когда станет пусто
+                failedAtTargetAt = monoMs(); pendingLearn = true
+                finish(null, moved, false)           // не «незнакомое место»: координаты свои
+                return LIGHT_CHANGED.also { host.info("📷 ${it.replaceFirstChar { c -> c.uppercase() }}") }
+            }
             finish(null, moved, true)
             return "вид комнаты не найден (обзор ${sec(t0)}) — камеру перенесли?"
         } catch (e: Unreliable) {
@@ -336,13 +362,13 @@ class PtzController(private val host: Host, threads: java.util.concurrent.Thread
      * loose — после обзора: остановились с промахом (задержка видео в этот момент бывает больше замеренной),
      * поэтому первому кадру хватает слабого совпадения, чтобы довернуть; засчитывается только хорошее.
      */
-    private fun refine(o: Onvif, ref: ByteArray, x0: Float, y0: Float, t0view: CamView, loose: Boolean = false): CamView? {
+    private fun refine(o: Onvif, refs: List<ByteArray>, x0: Float, y0: Float, t0view: CamView, loose: Boolean = false): CamView? {
         var x = x0; var y = y0
         var prevFix = Float.MAX_VALUE
         repeat(3) { i ->
             val cur = stillFrame()
             // верхняя половина — только у своего положения (вблизи цели), не при обзоре: меньше ложных совпадений
-            val m = ViewAlign.match(ref, cur, upper = !loose)
+            val m = refs.map { ViewAlign.match(it, cur, upper = !loose) }.maxBy { it.score }
             if (m.upper) staleRef = true else if (m.good) staleRef = false
             Logger.i(TAG, "сверка вида: совпадение ${"%.2f".format(m.score)}${if (m.upper) " (по верху кадра)" else ""}, поправка ${"%.3f".format(m.panFix)} / ${"%.3f".format(m.tiltFix)}, задержка видео $lagMs мс")
             val small = abs(m.panFix) < 0.008f && abs(m.tiltFix) < 0.02f
@@ -413,7 +439,7 @@ class PtzController(private val host: Host, threads: java.util.concurrent.Thread
             Logger.i(TAG, "обзор: лучшее совпадение ${"%.2f".format(b.first)} → ${"%.3f".format(x)} (задержка видео $lag мс)" +
                 (c.room?.let { ", вид комнаты «$it»" } ?: ""))
             goTo(o, x, bestTilt)
-            runCatching { refine(o, c.ref, x, bestTilt, c.view, loose = true) }.getOrNull()?.let { return c.room to it }
+            runCatching { refine(o, listOf(c.ref), x, bestTilt, c.view, loose = true) }.getOrNull()?.let { return c.room to it }
         }
         return null
     }
@@ -443,6 +469,8 @@ class PtzController(private val host: Host, threads: java.util.concurrent.Thread
         const val VIDEO_LAG_MS = 600L
         /** После обзора: столько хватает, чтобы довернуть по сдвигу (засчитывается только ViewAlign.GOOD). */
         const val LOOSE = 0.25f
+        const val LIGHT_CHANGED = "камера в сохранённом положении, но вид не похож на запомненные (другой свет или обстановка) — " +
+            "запомню нынешний вид, когда в кадре никого не будет"
         /** Два опроса подряд вид почти тот же — в кадре никто не двигается. */
         const val STILL_SAME = 0.9f
     }

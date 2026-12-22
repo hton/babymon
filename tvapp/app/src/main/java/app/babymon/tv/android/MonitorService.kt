@@ -393,12 +393,24 @@ class MonitorService : Service(), Monitor.Listener, PtzController.Host {
     }
 
     /** Запомнить эталон для текущего света (его не было — например, зоны сохраняли днём, а сейчас ночь). */
-    override fun learnRef(colorful: Boolean, thumb: ByteArray, replace: Boolean) {
+    /** По кнопке: камера стоит правильно — нынешний вид становится единственным эталоном этого света. */
+    fun rememberView(): String {
+        val app = BabymonApp.of(this)
+        val room = cfg.roomName; val mode = cfg.mode.name
+        val v = app.rooms().firstOrNull { it.name == room }?.views?.get(mode) ?: return "Положение для этого режима ещё не сохранено"
+        val (thumb, colorful) = currentThumb() ?: return "Нет кадра с камеры"
+        app.updateCamView(room, mode, v.withRef(colorful, thumb), force = true)     // координаты прежние
+        Log.i(PtzController.TAG, "по кнопке запомнил ${if (colorful) "дневной" else "ночной"} вид положения «$mode»")
+        return "Запомнил вид камеры для ${if (colorful) "дня" else "ночи"} в комнате «$room»"
+    }
+
+    override fun viewQuiet(sec: Double): Boolean = monitor?.quietFor(SystemClock.elapsedRealtime() / 1000.0, sec) ?: false
+    override fun learnRef(colorful: Boolean, thumb: ByteArray) {
         val room = cfg.roomName; val mode = cfg.mode.name
         main.post {
             val app = BabymonApp.of(this)
             val v = app.rooms().firstOrNull { it.name == room }?.views?.get(mode) ?: return@post
-            if (v.ref(colorful) == null || replace) { app.updateCamView(room, mode, v.withRef(colorful, thumb), force = true)
+            run { app.updateCamView(room, mode, v.addRef(colorful, thumb), force = true)
                 Log.i(PtzController.TAG, "запомнил ${if (colorful) "дневной" else "ночной"} вид положения «$mode»") }
         }
     }

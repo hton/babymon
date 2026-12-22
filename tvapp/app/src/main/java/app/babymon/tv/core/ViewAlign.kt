@@ -9,8 +9,16 @@ import kotlin.math.sqrt
  * thumb — днём (цветная картинка), night — ночью (ИК, чёрно-белая): они слишком разные, чтобы сравнивать друг с другом.
  */
 data class CamView(val x: Float, val y: Float, val thumb: ByteArray?, val night: ByteArray? = null) {
-    fun ref(colorful: Boolean) = if (colorful) thumb else night
+    /**
+     * Эталоны вида для света (день / ночь-ИК): несколько вариантов подряд по W×H байт — солнце в окне, лампа,
+     * пасмурно; первый — самый свежий. Сверяем со всеми.
+     */
+    fun refs(colorful: Boolean): List<ByteArray> = ViewAlign.split(if (colorful) thumb else night)
+    fun ref(colorful: Boolean) = refs(colorful).firstOrNull()
+    /** Заменить все эталоны этого света одним (зоны сохранили, «запомнить вид» по кнопке). */
     fun withRef(colorful: Boolean, t: ByteArray?) = if (colorful) copy(thumb = t) else copy(night = t)
+    /** Добавить вариант эталона (свет другой), самый старый сверх [ViewAlign.MAX_REFS] — убрать. */
+    fun addRef(colorful: Boolean, t: ByteArray) = withRef(colorful, ViewAlign.join((listOf(t) + refs(colorful)).take(ViewAlign.MAX_REFS)))
     override fun equals(other: Any?) = other is CamView && x == other.x && y == other.y &&
         (thumb?.contentEquals(other.thumb) ?: (other.thumb == null)) && (night?.contentEquals(other.night) ?: (other.night == null))
     override fun hashCode() = x.hashCode() * 31 + y.hashCode()
@@ -157,7 +165,26 @@ object ViewAlign {
 
     fun encode(t: ByteArray): String = Base64.getEncoder().encodeToString(t)
     fun decode(s: String?): ByteArray? = s?.takeIf { it.isNotEmpty() }
-        ?.let { runCatching { Base64.getDecoder().decode(it) }.getOrNull() }?.takeIf { it.size == W * H }
+        ?.let { runCatching { Base64.getDecoder().decode(it) }.getOrNull() }
+        ?.takeIf { it.isNotEmpty() && it.size % (W * H) == 0 && it.size <= MAX_REFS * W * H }
+
+    /**
+     * Хранение: в "t"/"n" — один (свежий) эталон, как в прежних версиях (Мак 0.9.9 читает только W×H байт
+     * и при синхронизации стёр бы весь список); остальные варианты — в "t2"/"n2".
+     */
+    fun encodeMain(b: ByteArray?): String = split(b).firstOrNull()?.let { encode(it) } ?: ""
+    fun encodeExtra(b: ByteArray?): String = join(split(b).drop(1))?.let { encode(it) } ?: ""
+    fun decodeRefs(main: String?, extra: String?): ByteArray? =
+        join((split(decode(main)).take(1) + split(decode(extra))).take(MAX_REFS))
+
+    /** Вариантов эталона на один свет одного положения. */
+    const val MAX_REFS = 3
+    fun split(b: ByteArray?): List<ByteArray> =
+        if (b == null || b.isEmpty() || b.size % (W * H) != 0) emptyList()
+        else (0 until b.size / (W * H)).map { b.copyOfRange(it * W * H, (it + 1) * W * H) }
+    fun join(l: List<ByteArray>): ByteArray? = if (l.isEmpty()) null else ByteArray(l.size * W * H).also { out ->
+        l.forEachIndexed { i, r -> r.copyInto(out, i * W * H) }
+    }
 
     fun near(a: Float, b: Float, tol: Float = 0.01f) = abs(a - b) <= tol
 }

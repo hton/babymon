@@ -81,15 +81,16 @@ object Dialogs {
      * Выбор комнаты. onPick(name) — существующая или новая (новая создаётся вызывающим).
      */
     fun chooseRoom(a: Activity, title: String, onPick: (String) -> Unit, onDelete: ((String) -> Unit)? = null,
-                   onReturn: (() -> Unit)? = null) {
+                   onReturn: (() -> Unit)? = null, onRemember: (() -> Unit)? = null) {
         val app = BabymonApp.of(a)
         val rooms = app.rooms().map { it.name }
         // камеру повернули: первым пунктом — найти сохранённое положение текущей комнаты
-        val back = if (onReturn != null) listOf("↩ Повернуть камеру обратно в «${app.config.roomName}»") else emptyList()
+        val back = (if (onReturn != null) listOf("↩ Повернуть камеру обратно в «${app.config.roomName}»") else emptyList()) +
+            (if (onRemember != null) listOf("📌 Камера стоит правильно — запомнить её вид") else emptyList())
         val items = back + rooms.map { if (it == app.config.roomName) "● $it" else "   $it" } + "＋ Новая комната…" +
             (if (onDelete != null && rooms.size > 1) listOf("✕ Удалить комнату…") else emptyList())
         AlertDialog.Builder(a).setTitle(title).setItems(items.toTypedArray()) { _, k ->
-            if (back.isNotEmpty() && k == 0) { onReturn?.invoke(); return@setItems }
+            if (k < back.size) { if (back[k].startsWith("📌")) onRemember?.invoke() else onReturn?.invoke(); return@setItems }
             val i = k - back.size
             when {
                 i < rooms.size -> onPick(rooms[i])

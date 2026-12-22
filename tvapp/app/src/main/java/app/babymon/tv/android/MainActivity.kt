@@ -23,6 +23,7 @@ import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
 import app.babymon.tv.core.GridMask
 import app.babymon.tv.core.Mode
+import app.babymon.tv.core.PtzController
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -288,7 +289,7 @@ class MainActivity : Activity() {
             app.clearRoomNotice()
             android.widget.Toast.makeText(this, "Комната «$name»: поворачиваю камеру в сохранённое положение…", android.widget.Toast.LENGTH_LONG).show()
             ptz.alignNow { r ->
-                if (r.startsWith("камера в положении") || r.startsWith("нашёл")) app.switchRoom(name)
+                if (r.startsWith("камера в положении") || r.startsWith("нашёл") || r == PtzController.LIGHT_CHANGED) app.switchRoom(name)
                 android.widget.Toast.makeText(this, r.replaceFirstChar { it.uppercase() }, android.widget.Toast.LENGTH_LONG).show()
             }
         } else if (room != null) {
@@ -298,7 +299,18 @@ class MainActivity : Activity() {
             app.saveRoom(name, GridMask(), GridMask())
             startActivity(Intent(this, ZoneEditorActivity::class.java))
         }
-    }, onDelete = { BabymonApp.of(this).deleteRoom(it) }, onReturn = returnCamera())
+    }, onDelete = { BabymonApp.of(this).deleteRoom(it) }, onReturn = returnCamera(), onRemember = rememberView())
+
+    /** «Камера стоит правильно»: эталоны вида положения текущего режима заменяются нынешним видом. */
+    private fun rememberView(): (() -> Unit)? {
+        val app = BabymonApp.of(this)
+        val svc = MonitorService.instance ?: return null
+        if (svc.ptz?.available != true || app.rooms().firstOrNull { it.name == app.config.roomName }?.views?.get(app.config.mode.name) == null) return null
+        return {
+            val r = svc.rememberView()
+            android.widget.Toast.makeText(this, r, android.widget.Toast.LENGTH_LONG).show()
+        }
+    }
 
     /** «Повернуть камеру обратно»: есть поворотная камера и сохранённое положение текущей комнаты. */
     private fun returnCamera(): (() -> Unit)? {

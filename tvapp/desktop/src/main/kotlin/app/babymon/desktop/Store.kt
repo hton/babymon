@@ -90,14 +90,19 @@ class ConfigStore(private val prefs: Prefs) {
 
         fun viewsToJson(v: Map<String, CamView>) = JSONObject().apply {
             for ((k, cv) in v) put(k, JSONObject().put("x", cv.x.toDouble()).put("y", cv.y.toDouble())
-                .put("t", cv.thumb?.let { ViewAlign.encode(it) } ?: "").put("n", cv.night?.let { ViewAlign.encode(it) } ?: ""))
+                .put("t", ViewAlign.encodeMain(cv.thumb)).put("n", ViewAlign.encodeMain(cv.night))
+                .apply {
+                    // варианты эталона под другой свет — отдельно (поля нет — как в прежних версиях)
+                    ViewAlign.encodeExtra(cv.thumb).takeIf { it.isNotEmpty() }?.let { put("t2", it) }
+                    ViewAlign.encodeExtra(cv.night).takeIf { it.isNotEmpty() }?.let { put("n2", it) }
+                })
         }
 
         fun viewsFromJson(o: JSONObject?): Map<String, CamView> {
             if (o == null) return emptyMap()
             return o.keys().asSequence().mapNotNull { k ->
                 val j = o.optJSONObject(k) ?: return@mapNotNull null
-                k to CamView(j.optDouble("x").toFloat(), j.optDouble("y").toFloat(), ViewAlign.decode(j.optString("t")), ViewAlign.decode(j.optString("n")))
+                k to CamView(j.optDouble("x").toFloat(), j.optDouble("y").toFloat(), ViewAlign.decodeRefs(j.optString("t"), j.optString("t2")), ViewAlign.decodeRefs(j.optString("n"), j.optString("n2")))
             }.filter { !it.second.x.isNaN() && !it.second.y.isNaN() }.toMap()
         }
 

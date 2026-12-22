@@ -49,6 +49,13 @@ class Monitor(val cfg: Config, private val listener: Listener) {
     @Volatile var pausedUntilWall = 0L        // System.currentTimeMillis()
     private var quietUntil = -1e9
     private var lastDetTs = -1e9
+    @Volatile private var lastCrowdTs = -1e9
+
+    /**
+     * sec секунд в кадре не было взрослых и животных — можно запомнить вид комнаты (эталон положения камеры).
+     * Нейросеть не работала последние 30 с (выключена) — судить не по чему, не мешаем.
+     */
+    fun quietFor(now: Double, sec: Double): Boolean = now - lastCrowdTs >= sec || now - lastDetDoneTs > 30.0
     private var anyMotion = false
     private var nearZones = ByteArray(0)   // зоны малыша + запас вокруг (кэш под размер кадра)
 
@@ -82,6 +89,7 @@ class Monitor(val cfg: Config, private val listener: Listener) {
         // рамка живёт holdSec от прихода ответа, а не от кадра (нейросеть думает 1,5–2 с)
         attributor.update(maxOf(ts, lastFrameTs), o, frameW, frameH)
         if (o.adults.isNotEmpty()) forgetSince = ts - ADULT_LOOKBACK_SEC
+        if (o.adults.isNotEmpty() || o.animals.isNotEmpty()) lastCrowdTs = ts
         evidence.add(ts, o.babies.isNotEmpty(), o.adults.isNotEmpty())
         synchronized(stats) {
             stats.detections++
