@@ -178,22 +178,59 @@ class Engine(private val app: AppState) : Monitor.Listener, PtzController.Host {
             status.connected = false
             return
         }
-        // камера та же — не переподключаемся (у Tapo мало трансляций, и переподключение заметно на экране)
-        val url = cfg.rtspUrl(cfg.viewStream)
+        ensureCamera()
+    }
+    private var camUrl: String? = null
+
+    /** Окно видеоняни на экране (не закрыто в строку меню и не свёрнуто). */
+    @Volatile private var windowShown = true
+    @Volatile private var hiddenAt = 0L
+    fun setWindowShown(shown: Boolean) {
+        if (shown == windowShown) return
+        windowShown = shown; hiddenAt = monoMs()
+        if (shown) main.execute { guard { ensureCamera() } }      // открыли — сразу полное видео
+    }
+
+    /**
+     * Какой поток нужен: окно открыто — для просмотра (2K, если выбрано); окно закрыто дольше 10 с — только для
+     * анализа (640×360, как на ТВ: раскодировать 2K процессором — ~40 % Mac без пользы); наблюдение выключено и
+     * окно закрыто — видео не нужно совсем.
+     */
+    private fun wantedStream(): String? = when {
+        windowShown || monoMs() - hiddenAt < HIDE_GRACE_MS -> cfg.viewStream
+        cfg.monitorOn -> cfg.analysisStream
+        else -> null
+    }
+
+    /** Подключиться к нужному потоку камеры (или отключиться); тот же — ничего не делаем. */
+    @Synchronized
+    private fun ensureCamera() {
+        if (cfg.cameraUser.isEmpty() || cfg.cameraHost.isEmpty()) return
+        val stream = wantedStream()
+        val url = stream?.let { cfg.rtspUrl(it) }
         val cam = camera
+        // камера та же — не переподключаемся (у Tapo мало трансляций, и переподключение заметно на экране)
         if (cam != null && camUrl == url) { cam.analysisIntervalMs = (1000 / cfg.analysisFps).toLong(); return }
-        cam?.stop()
+        if (cam == null && url == null) return
+        cam?.stop(); camera = null; camUrl = null
+        if (cam != null) { Logger.i(TAG, if (url == null) "видео остановлено: наблюдение выключено, окно закрыто" else "видео: поток $stream"); }
+        monitor?.onStreamGap(monoMs() / 1000.0)        // другой поток или перерыв — фон движения заново
+        if (url == null) {
+            status.stream = "видео остановлено: наблюдение выключено, окно закрыто"; status.connected = false
+            return
+        }
+        camWatch.start(monoMs())
         pipelineAt = monoMs()
         camUrl = url
         camera = CameraSource(url, cfg.cameraHost, cfg.cameraPort, ::onFrame, ::onAudio) { s, connected ->
             status.stream = s; status.connected = connected
         }.also { it.analysisIntervalMs = (1000 / cfg.analysisFps).toLong(); it.start() }
     }
-    private var camUrl: String? = null
 
     fun setMonitoring(on: Boolean) {
         cfg = cfg.copy(monitorOn = on)
-        monitor?.let { it.paused = !on; it.tracker.reset() }
+        monitor?.let { it.paused = !on; it.tracker.reset(); if (!on) it.resetAlerts() }
+        main.execute { guard { ensureCamera() } }      // выключили при закрытом окне — видео больше не нужно
     }
 
     @Synchronized
@@ -260,7 +297,8 @@ class Engine(private val app: AppState) : Monitor.Listener, PtzController.Host {
     }
 
     private fun cameraTick() {
-        if (cfg.cameraUser.isNotEmpty() && cfg.cameraHost.isNotEmpty()) { val now = monoMs(); watchExec.execute { guard { camWatch.tick(now) } } }
+        ensureCamera()                                   // окно закрыли 10 с назад — на лёгкий поток или стоп
+        if (camera != null && cfg.cameraUser.isNotEmpty() && cfg.cameraHost.isNotEmpty()) { val now = monoMs(); watchExec.execute { guard { camWatch.tick(now) } } }
         status.sound = soundStatus()
         val micOff = cry?.micOff == true
         if (micOff && !micOffNotified && cfg.cryDetect) {
@@ -422,6 +460,8 @@ class Engine(private val app: AppState) : Monitor.Listener, PtzController.Host {
     private fun guard(r: () -> Unit) { try { r() } catch (t: Throwable) { Logger.e(TAG, "ошибка", t) } }
 
     companion object {
+        /** Окно закрыли — поток меняем через 10 с (вдруг откроют снова: без лишнего переподключения). */
+        const val HIDE_GRACE_MS = 10_000L
         private const val TAG = "Babymon"
 
         fun named(name: String) = ThreadFactory { r -> Thread(r, name).apply { isDaemon = true; priority = Thread.NORM_PRIORITY - 1 } }

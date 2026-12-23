@@ -68,6 +68,13 @@ class MainWindow(private val appUi: AppUi) : JFrame("Видеоняня") {
         defaultCloseOperation = DO_NOTHING_ON_CLOSE
         addWindowListener(object : WindowAdapter() {
             override fun windowClosing(e: WindowEvent) = hideToMenuBar()
+            // свёрнуто или закрыто — видео смотреть некому: Мак переходит на лёгкий поток (или стоп, если наблюдение выключено)
+            override fun windowIconified(e: WindowEvent) = engine.setWindowShown(false)
+            override fun windowDeiconified(e: WindowEvent) = engine.setWindowShown(isVisible)
+        })
+        addComponentListener(object : java.awt.event.ComponentAdapter() {
+            override fun componentShown(e: java.awt.event.ComponentEvent) = engine.setWindowShown(extendedState and ICONIFIED == 0)
+            override fun componentHidden(e: java.awt.event.ComponentEvent) = engine.setWindowShown(false)
         })
         minimumSize = Dimension(720, 480)
         size = Dimension(1180, 820)

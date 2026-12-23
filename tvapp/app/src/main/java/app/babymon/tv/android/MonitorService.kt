@@ -226,6 +226,31 @@ class MonitorService : Service(), Monitor.Listener, PtzController.Host {
             status.connected = false
             return
         }
+        ensureCamera()
+    }
+
+    /**
+     * Видео с камеры нужно, если наблюдение включено или приложение на экране. Наблюдение выключено и приложение
+     * ушло в фон (на ТВ — YouTube, на телефоне — погас экран) дольше 10 с — отключаемся от камеры совсем.
+     */
+    private fun videoWanted() = cfg.monitorOn || BabymonApp.of(this).uiVisible ||
+        SystemClock.elapsedRealtime() - hiddenAt < HIDE_GRACE_MS
+    private var hiddenAt = 0L
+
+    @Synchronized
+    private fun ensureCamera() {
+        if (cfg.cameraUser.isEmpty() || cfg.cameraHost.isEmpty()) return
+        val want = videoWanted()
+        if (want == (gl != null)) return
+        if (!want) {
+            rtsp?.stop(); rtsp = null
+            gl?.release(); gl = null
+            status.stream = "видео остановлено: наблюдение выключено, приложение не на экране"; status.connected = false
+            Log.i(TAG, status.stream)
+            return
+        }
+        camWatch.start(SystemClock.elapsedRealtime())
+        monitor?.onStreamGap(SystemClock.elapsedRealtime() / 1000.0)
         pipelineAt = SystemClock.elapsedRealtime()
         val reader = GlFrameReader(ANALYSIS_W, ANALYSIS_H, (1000 / cfg.analysisFps).toLong()) { rgba, w, h -> onFrame(rgba, w, h) }
         gl = reader
@@ -240,11 +265,16 @@ class MonitorService : Service(), Monitor.Listener, PtzController.Host {
     /** Включить/выключить наблюдение без переподключения к камере. */
     fun setMonitoring(on: Boolean) {
         cfg = cfg.copy(monitorOn = on)
-        monitor?.let { it.paused = !on; it.tracker.reset() }
+        monitor?.let { it.paused = !on; it.tracker.reset(); if (!on) it.resetAlerts() }
+        main.post { ensureCamera() }        // выключили, когда приложение не на экране, — видео больше не нужно
     }
 
     /** Приложение на экране / ушло в фон (или погас экран). На телефоне звук комнаты слышен только на экране. */
-    fun onUiVisible(visible: Boolean) { rtsp?.muted = Platform.phone && !visible }
+    fun onUiVisible(visible: Boolean) {
+        rtsp?.muted = Platform.phone && !visible
+        if (visible) main.post { ensureCamera() }                       // на экране — видео сразу
+        else { hiddenAt = SystemClock.elapsedRealtime(); main.postDelayed({ ensureCamera() }, HIDE_GRACE_MS + 500) }
+    }
 
     @Synchronized
     fun stopPipeline() {
@@ -318,7 +348,7 @@ class MonitorService : Service(), Monitor.Listener, PtzController.Host {
 
     private val cameraTick = object : Runnable {
         override fun run() {
-            if (cfg.cameraUser.isNotEmpty() && cfg.cameraHost.isNotEmpty()) { val now = SystemClock.elapsedRealtime(); watchExec.execute { camWatch.tick(now) } }
+            if (gl != null && cfg.cameraUser.isNotEmpty() && cfg.cameraHost.isNotEmpty()) { val now = SystemClock.elapsedRealtime(); watchExec.execute { camWatch.tick(now) } }
             status.sound = soundStatus()
             // микрофон выключен — один раз сообщаем: иначе кажется, что плач отслеживается
             val micOff = cry?.micOff == true
@@ -598,6 +628,8 @@ class MonitorService : Service(), Monitor.Listener, PtzController.Host {
     }
 
     companion object {
+        /** Приложение ушло с экрана — видео отключаем через 10 с (вдруг вернутся). */
+        const val HIDE_GRACE_MS = 10_000L
         private const val TAG = "Babymon"
         private const val CHANNEL = "monitor"
         const val ANALYSIS_W = 640

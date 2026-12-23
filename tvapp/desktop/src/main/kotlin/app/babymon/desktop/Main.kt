@@ -80,6 +80,8 @@ fun main() {
                 "alert" -> javax.swing.Timer(12000) { ui.testAlert() }.apply { isRepeats = false }.start()
             }
         }
+        // для проверки нагрузки: BABYMON_OPEN=hide — через 15 с окно закрывается в строку меню
+        if (System.getenv("BABYMON_OPEN") == "hide") javax.swing.Timer(15000) { ui.window.isVisible = false }.apply { isRepeats = false }.start()
         // вторая копия попросила показать окно
         javax.swing.Timer(1000) {
             val f = File(AppDir.root, "show")

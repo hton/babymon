@@ -45,6 +45,8 @@ class Monitor(val cfg: Config, private val listener: Listener) {
     @Volatile var lastObjects = SceneObjects(); private set
     @Volatile var lastSnapshot: FrameSnapshot? = null; private set
     @Volatile var alerts = 0; private set
+    /** Наблюдение выключили — счётчик уведомлений с нуля. */
+    fun resetAlerts() { alerts = 0 }
     @Volatile var suppressed = 0; private set
     @Volatile var pausedUntilWall = 0L        // System.currentTimeMillis()
     private var quietUntil = -1e9
