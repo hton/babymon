@@ -182,7 +182,7 @@ class Engine(private val app: AppState) : Monitor.Listener, PtzController.Host {
     }
     private var camUrl: String? = null
 
-    /** Окно видеоняни на экране (не закрыто в строку меню и не свёрнуто). */
+    /** Окно видеоняни открыто (не закрыто в строку меню; свёрнутое в Dock — открыто). */
     @Volatile private var windowShown = true
     @Volatile private var hiddenAt = 0L
     fun setWindowShown(shown: Boolean) {
