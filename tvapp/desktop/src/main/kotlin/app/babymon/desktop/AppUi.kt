@@ -35,9 +35,15 @@ class AppUi(val app: AppState, val engine: Engine, val sync: SyncManager, privat
     }
 
     fun showWindow() {
+        foreground()
         window.isVisible = true
         if (window.extendedState and Frame.ICONIFIED != 0) window.extendedState = window.extendedState and Frame.ICONIFIED.inv()
         window.toFront(); window.requestFocus()
+    }
+
+    companion object {
+        /** Сделать видеоняню активным приложением: иначе её окно открывается позади окон другой программы. */
+        fun foreground() { runCatching { java.awt.Desktop.getDesktop().requestForeground(true) } }
     }
 
     fun refresh() { window.refreshControls(); updateTray() }

@@ -150,8 +150,11 @@ class MainWindow(private val appUi: AppUi) : JFrame("Видеоняня") {
         })
     }
 
-    private fun hideToMenuBar() {
+    fun hideToMenuBar() {
         isVisible = false
+        // системное окно убираем совсем: при открытии macOS создаст новое на текущем рабочем столе,
+        // а не вернёт на тот, где окно появилось впервые (положение и размер Swing сохраняет)
+        dispose()
         engine.listening = false             // окно закрыли — комнату больше не слушают
         listenBtn.isSelected = false
         if (!hiddenHintShown) {
@@ -161,11 +164,16 @@ class MainWindow(private val appUi: AppUi) : JFrame("Видеоняня") {
     }
 
     fun confirmQuit() {
-        val r = JOptionPane.showOptionDialog(if (isVisible) this else null,
-            "Закрыть окно — наблюдение и уведомления продолжатся (значок в строке меню).\nВыйти — наблюдение остановится до следующего запуска.",
-            "Выйти из видеоняни?", JOptionPane.DEFAULT_OPTION, JOptionPane.QUESTION_MESSAGE, null,
-            arrayOf("Выйти", "Закрыть окно", "Отмена"), "Закрыть окно")
-        when (r) { 0 -> exitProcess(0); 1 -> hideToMenuBar() }
+        val options = arrayOf("Выйти", "Закрыть окно", "Отмена")
+        val pane = JOptionPane("Закрыть окно — наблюдение и уведомления продолжатся (значок в строке меню).\nВыйти — наблюдение остановится до следующего запуска.",
+            JOptionPane.QUESTION_MESSAGE, JOptionPane.DEFAULT_OPTION, null, options, "Закрыть окно")
+        // окно закрыто — вопрос всё равно впереди всех окон и на текущем рабочем столе
+        AppUi.foreground()
+        val d = pane.createDialog(if (isVisible) this else null, "Выйти из видеоняни?")
+        d.isAlwaysOnTop = true
+        d.isVisible = true
+        d.dispose()
+        when (options.indexOf(pane.value)) { 0 -> exitProcess(0); 1 -> if (isVisible) hideToMenuBar() }
     }
 
     fun about() = JOptionPane.showMessageDialog(this,

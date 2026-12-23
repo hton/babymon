@@ -61,6 +61,9 @@ fun main() {
             runCatching { d.addAppEventListener(AppReopenedListener { ui.showWindow() }) }
         }
         engine.start()
+        // окно при закрытии убирается совсем (dispose) — без этого потока Java могла бы решить, что приложение
+        // больше не нужно, и завершиться; видеоняня живёт в строке меню до «Выйти»
+        Thread({ java.util.concurrent.CountDownLatch(1).await() }, "keep-alive").apply { isDaemon = false; start() }
         sync.start()
         awake.update(app.config.monitorOn)
         ui.showWindow()
@@ -81,7 +84,7 @@ fun main() {
             }
         }
         // для проверки нагрузки: BABYMON_OPEN=hide — через 15 с окно закрывается в строку меню
-        if (System.getenv("BABYMON_OPEN") == "hide") javax.swing.Timer(15000) { ui.window.isVisible = false }.apply { isRepeats = false }.start()
+        if (System.getenv("BABYMON_OPEN") == "hide") javax.swing.Timer(15000) { ui.window.hideToMenuBar() }.apply { isRepeats = false }.start()
         // вторая копия попросила показать окно
         javax.swing.Timer(1000) {
             val f = File(AppDir.root, "show")
