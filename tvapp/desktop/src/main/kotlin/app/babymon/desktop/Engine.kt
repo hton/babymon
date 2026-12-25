@@ -198,7 +198,7 @@ class Engine(private val app: AppState) : Monitor.Listener, PtzController.Host {
      */
     private fun wantedStream(): String? = when {
         windowShown || monoMs() - hiddenAt < HIDE_GRACE_MS -> cfg.viewStream
-        cfg.monitorOn -> cfg.analysisStream
+        cfg.monitorOn || ptzVideo -> cfg.analysisStream
         else -> null
     }
 
@@ -210,7 +210,7 @@ class Engine(private val app: AppState) : Monitor.Listener, PtzController.Host {
         val url = stream?.let { cfg.rtspUrl(it) }
         val cam = camera
         // камера та же — не переподключаемся (у Tapo мало трансляций, и переподключение заметно на экране)
-        if (cam != null && camUrl == url) { cam.analysisIntervalMs = (1000 / cfg.analysisFps).toLong(); return }
+        if (cam != null && camUrl == url) { cam.analysisIntervalMs = frameIntervalMs(); return }
         if (cam == null && url == null) return
         cam?.stop(); camera = null; camUrl = null
         if (cam != null) { Logger.i(TAG, if (url == null) "видео остановлено: наблюдение выключено, окно закрыто" else "видео: поток $stream"); }
@@ -224,8 +224,12 @@ class Engine(private val app: AppState) : Monitor.Listener, PtzController.Host {
         camUrl = url
         camera = CameraSource(url, cfg.cameraHost, cfg.cameraPort, ::onFrame, ::onAudio) { s, connected ->
             status.stream = s; status.connected = connected
-        }.also { it.analysisIntervalMs = (1000 / cfg.analysisFps).toLong(); it.start() }
+        }.also { it.analysisIntervalMs = frameIntervalMs(); it.start() }
     }
+
+    /** Камеру поворачиваем (возврат, карта): кадры чаще и видео нужно, даже если наблюдение выключено и окно закрыто. */
+    @Volatile private var ptzVideo = false
+    private fun frameIntervalMs() = if (ptzVideo) 100L else (1000 / cfg.analysisFps).toLong()
 
     fun setMonitoring(on: Boolean) {
         cfg = cfg.copy(monitorOn = on)
@@ -343,7 +347,28 @@ class Engine(private val app: AppState) : Monitor.Listener, PtzController.Host {
     override fun target(): CamView? = app.rooms().firstOrNull { it.name == cfg.roomName }?.views?.get(cfg.mode.name)
     override fun otherRooms(): List<Pair<String, CamView>> =
         app.rooms().filter { it.name != cfg.roomName }.mapNotNull { r -> r.views[cfg.mode.name]?.let { r.name to it } }
-    override fun setFastFrames(fast: Boolean) { camera?.analysisIntervalMs = if (fast) 100L else (1000 / cfg.analysisFps).toLong() }
+    override fun setFastFrames(fast: Boolean) {
+        ptzVideo = fast
+        camera?.analysisIntervalMs = frameIntervalMs()
+        if (fast) main.execute { guard { ensureCamera() } }
+    }
+    override fun map(colorful: Boolean) = app.maps.get(colorful)
+    override fun saveMap(colorful: Boolean, map: app.babymon.tv.core.ViewMap) = app.maps.save(colorful, map)
+
+    /**
+     * «Камера стоит правильно» (кадр снят перед обходом карты): вид — единственный эталон этого света, координаты —
+     * нынешние (после перезагрузки камеры прежние числа могли означать другое место).
+     */
+    override fun rememberRef(colorful: Boolean, thumb: ByteArray, x: Float, y: Float): String {
+        val room = cfg.roomName; val mode = cfg.mode.name
+        val ok = main.submit<Boolean> {
+            val v = app.rooms().firstOrNull { it.name == room }?.views?.get(mode) ?: return@submit false
+            app.updateCamView(room, mode, v.withRef(colorful, thumb).copy(x = x, y = y), force = true); true
+        }.get(3, TimeUnit.SECONDS)
+        if (!ok) return "Положение для этого режима не сохранено — вид не запомнен"
+        Logger.i(PtzController.TAG, "по кнопке запомнил ${if (colorful) "дневной" else "ночной"} вид положения «$mode»")
+        return "Запомнил вид камеры для ${if (colorful) "дня" else "ночи"} в комнате «$room»"
+    }
     override fun info(msg: String) { Logger.i(PtzController.TAG, msg); status.lastInfo = msg }
     override fun runOnMain(delayMs: Long, r: () -> Unit) { runCatching { main.schedule({ guard(r) }, delayMs, TimeUnit.MILLISECONDS) } }
 

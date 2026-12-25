@@ -233,7 +233,7 @@ class MonitorService : Service(), Monitor.Listener, PtzController.Host {
      * Видео с камеры нужно, если наблюдение включено или приложение на экране. Наблюдение выключено и приложение
      * ушло в фон (на ТВ — YouTube, на телефоне — погас экран) дольше 10 с — отключаемся от камеры совсем.
      */
-    private fun videoWanted() = cfg.monitorOn || BabymonApp.of(this).uiVisible ||
+    private fun videoWanted() = cfg.monitorOn || ptzVideo || BabymonApp.of(this).uiVisible ||
         SystemClock.elapsedRealtime() - hiddenAt < HIDE_GRACE_MS
     private var hiddenAt = 0L
 
@@ -252,7 +252,7 @@ class MonitorService : Service(), Monitor.Listener, PtzController.Host {
         camWatch.start(SystemClock.elapsedRealtime())
         monitor?.onStreamGap(SystemClock.elapsedRealtime() / 1000.0)
         pipelineAt = SystemClock.elapsedRealtime()
-        val reader = GlFrameReader(ANALYSIS_W, ANALYSIS_H, (1000 / cfg.analysisFps).toLong()) { rgba, w, h -> onFrame(rgba, w, h) }
+        val reader = GlFrameReader(ANALYSIS_W, ANALYSIS_H, if (ptzVideo) 100L else (1000 / cfg.analysisFps).toLong()) { rgba, w, h -> onFrame(rgba, w, h) }
         gl = reader
         reader.start { surface ->
             rtsp = RtspSource(this, cfg.rtspUrl(cfg.analysisStream), surface, { reader.lastFrameAt }, audioTap) { s ->
@@ -406,7 +406,15 @@ class MonitorService : Service(), Monitor.Listener, PtzController.Host {
         BabymonApp.of(this).rooms().firstOrNull { it.name == cfg.roomName }?.views?.get(cfg.mode.name)
     override fun otherRooms(): List<Pair<String, app.babymon.tv.core.CamView>> =
         BabymonApp.of(this).rooms().filter { it.name != cfg.roomName }.mapNotNull { r -> r.views[cfg.mode.name]?.let { r.name to it } }
-    override fun setFastFrames(fast: Boolean) { gl?.minIntervalMs = if (fast) 100L else (1000 / cfg.analysisFps).toLong() }
+    /** Камеру поворачиваем (возврат, карта) — видео нужно, даже если наблюдение выключено и приложение не на экране. */
+    @Volatile private var ptzVideo = false
+    override fun setFastFrames(fast: Boolean) {
+        ptzVideo = fast
+        gl?.minIntervalMs = if (fast) 100L else (1000 / cfg.analysisFps).toLong()
+        if (fast) main.post { ensureCamera() } else { hiddenAt = SystemClock.elapsedRealtime(); main.postDelayed({ ensureCamera() }, HIDE_GRACE_MS + 500) }
+    }
+    override fun map(colorful: Boolean) = BabymonApp.of(this).maps.get(colorful)
+    override fun saveMap(colorful: Boolean, map: app.babymon.tv.core.ViewMap) = BabymonApp.of(this).maps.save(colorful, map)
     override fun info(msg: String) { Log.i(PtzController.TAG, msg); status.lastInfo = msg }
 
     /** Уменьшенный вид с камеры сейчас — эталон положения (сохраняется с зонами). */
@@ -422,14 +430,24 @@ class MonitorService : Service(), Monitor.Listener, PtzController.Host {
         return r.score(cfg.roomName, v) >= app.babymon.tv.core.RoomRecognizer.STAY
     }
 
-    /** Запомнить эталон для текущего света (его не было — например, зоны сохраняли днём, а сейчас ночь). */
-    /** По кнопке: камера стоит правильно — нынешний вид становится единственным эталоном этого света. */
-    fun rememberView(): String {
-        val app = BabymonApp.of(this)
+    /**
+     * «Камера стоит правильно» (кадр снят перед обходом карты): вид — единственный эталон этого света, координаты —
+     * нынешние (после перезагрузки камеры прежние числа могли означать другое место).
+     */
+    override fun rememberRef(colorful: Boolean, thumb: ByteArray, x: Float, y: Float): String {
         val room = cfg.roomName; val mode = cfg.mode.name
-        val v = app.rooms().firstOrNull { it.name == room }?.views?.get(mode) ?: return "Положение для этого режима ещё не сохранено"
-        val (thumb, colorful) = currentThumb() ?: return "Нет кадра с камеры"
-        app.updateCamView(room, mode, v.withRef(colorful, thumb), force = true)     // координаты прежние
+        val done = java.util.concurrent.CountDownLatch(1)
+        var ok = false
+        main.post {
+            try {
+                val app = BabymonApp.of(this)
+                app.rooms().firstOrNull { it.name == room }?.views?.get(mode)?.let { v ->
+                    app.updateCamView(room, mode, v.withRef(colorful, thumb).copy(x = x, y = y), force = true); ok = true
+                }
+            } finally { done.countDown() }
+        }
+        done.await(3, java.util.concurrent.TimeUnit.SECONDS)
+        if (!ok) return "Положение для этого режима не сохранено — вид не запомнен"
         Log.i(PtzController.TAG, "по кнопке запомнил ${if (colorful) "дневной" else "ночной"} вид положения «$mode»")
         return "Запомнил вид камеры для ${if (colorful) "дня" else "ночи"} в комнате «$room»"
     }

@@ -14,6 +14,8 @@ import kotlin.math.abs
  * положения поворотной камеры. Наблюдение (Engine) перезапускается, когда меняются настройки.
  */
 class AppState(val store: ConfigStore) {
+    /** Карты места камеры (день / ночь) — снимаются по кнопке «Камера стоит правильно». */
+    val maps = app.babymon.tv.core.MapStore(java.io.File(AppDir.root, "maps"))
     @Volatile var config: Config = store.load(); private set
     @Volatile var engine: Engine? = null
     /** Комнату выбрал человек — при перезапуске наблюдения не перепроверяем её по картинке. */

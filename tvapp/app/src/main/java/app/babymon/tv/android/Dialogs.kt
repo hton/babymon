@@ -86,7 +86,7 @@ object Dialogs {
         val rooms = app.rooms().map { it.name }
         // камеру повернули: первым пунктом — найти сохранённое положение текущей комнаты
         val back = (if (onReturn != null) listOf("↩ Повернуть камеру обратно в «${app.config.roomName}»") else emptyList()) +
-            (if (onRemember != null) listOf("📌 Камера стоит правильно — запомнить её вид") else emptyList())
+            (if (onRemember != null) listOf("📌 Камера стоит правильно — запомнить вид и снять карту") else emptyList())
         val items = back + rooms.map { if (it == app.config.roomName) "● $it" else "   $it" } + "＋ Новая комната…" +
             (if (onDelete != null && rooms.size > 1) listOf("✕ Удалить комнату…") else emptyList())
         AlertDialog.Builder(a).setTitle(title).setItems(items.toTypedArray()) { _, k ->

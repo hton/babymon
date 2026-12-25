@@ -96,6 +96,12 @@ class AppUi(val app: AppState, val engine: Engine, val sync: SyncManager, privat
         }
         menu.add(trayPower)
         menu.addSeparator()
+        menu.add(MenuItem("Настройки…").apply { addActionListener { SwingUtilities.invokeLater { window.openSettings() } } })
+        menu.add(MenuItem("Проверить обновления…").apply { addActionListener { SwingUtilities.invokeLater { foreground(); Updater.checkNow(window) } } })
+        menu.add(MenuItem("📌 Камера стоит правильно — запомнить вид и снять карту…").apply {
+            addActionListener { SwingUtilities.invokeLater { window.rememberViewAndMap() } }
+        })
+        menu.addSeparator()
         menu.add(MenuItem("Выйти из видеоняни").apply { addActionListener { SwingUtilities.invokeLater { window.confirmQuit() } } })
         val icon = TrayIcon(trayImage(), "Видеоняня", menu).apply { isImageAutoSize = true }
         try { SystemTray.getSystemTray().add(icon); tray = icon } catch (e: AWTException) { Logger.w("Babymon", "значок в строке меню: ${e.message}") }

@@ -289,7 +289,7 @@ class MainActivity : Activity() {
             app.clearRoomNotice()
             android.widget.Toast.makeText(this, "Комната «$name»: поворачиваю камеру в сохранённое положение…", android.widget.Toast.LENGTH_LONG).show()
             ptz.alignNow { r ->
-                if (r.startsWith("камера в положении") || r.startsWith("нашёл") || r == PtzController.LIGHT_CHANGED) app.switchRoom(name)
+                if (r.startsWith("камера в положении") || r.startsWith("камера на месте") || r.startsWith("нашёл") || r == PtzController.LIGHT_CHANGED) app.switchRoom(name)
                 android.widget.Toast.makeText(this, r.replaceFirstChar { it.uppercase() }, android.widget.Toast.LENGTH_LONG).show()
             }
         } else if (room != null) {
@@ -301,14 +301,24 @@ class MainActivity : Activity() {
         }
     }, onDelete = { BabymonApp.of(this).deleteRoom(it) }, onReturn = returnCamera(), onRemember = rememberView())
 
-    /** «Камера стоит правильно»: эталоны вида положения текущего режима заменяются нынешним видом. */
+    /**
+     * «Камера стоит правильно»: эталоны вида положения текущего режима заменяются нынешним видом, и камера снимает
+     * карту места (круг по комнате) — по ней потом находит это положение, даже если её координаты сместились.
+     */
     private fun rememberView(): (() -> Unit)? {
         val app = BabymonApp.of(this)
         val svc = MonitorService.instance ?: return null
         if (svc.ptz?.available != true || app.rooms().firstOrNull { it.name == app.config.roomName }?.views?.get(app.config.mode.name) == null) return null
         return {
-            val r = svc.rememberView()
-            android.widget.Toast.makeText(this, r, android.widget.Toast.LENGTH_LONG).show()
+            android.app.AlertDialog.Builder(this).setTitle("Камера стоит правильно?")
+                .setMessage("Запомню нынешний вид для комнаты «${app.config.roomName}» и сниму карту комнаты: камера сделает круг " +
+                    "(около 2 минут, анализ на это время на паузе) и вернётся сюда. Лучше, чтобы в кадре никого не было. " +
+                    "Карта нужна отдельно для дня и для ночи — снимите её и при свете, и в темноте.")
+                .setPositiveButton("Снять карту") { _, _ ->
+                    android.widget.Toast.makeText(this, "Запоминаю вид и снимаю карту — камера сделает круг…", android.widget.Toast.LENGTH_LONG).show()
+                    svc.ptz.buildMap { r -> android.widget.Toast.makeText(applicationContext, r, android.widget.Toast.LENGTH_LONG).show() }
+                }
+                .setNegativeButton("Отмена", null).show()
         }
     }
 

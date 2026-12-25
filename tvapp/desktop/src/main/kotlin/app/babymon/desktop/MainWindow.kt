@@ -36,6 +36,8 @@ import javax.swing.JMenu
 import javax.swing.JMenuBar
 import javax.swing.JMenuItem
 import javax.swing.JOptionPane
+import javax.swing.SwingUtilities
+import app.babymon.tv.core.PtzController
 import javax.swing.JPanel
 import javax.swing.JPopupMenu
 import javax.swing.JToggleButton
@@ -180,6 +182,33 @@ class MainWindow(private val appUi: AppUi) : JFrame("Видеоняня") {
         "Видеоняня для Mac ${Version.name}\nНаблюдение за малышом по камере Tapo — без облака, всё на этом компьютере.",
         "О программе", JOptionPane.INFORMATION_MESSAGE)
 
+    /**
+     * «Камера стоит правильно»: запомнить нынешний вид и снять карту места (камера сделает круг ~2 мин) — по карте
+     * камера потом находит положение комнаты, даже если её координаты сместились (после перезагрузки).
+     */
+    fun rememberViewAndMap() {
+        AppUi.foreground()
+        val parent = if (isVisible) this else null
+        fun ask(pane: JOptionPane, title: String) { pane.createDialog(parent, title).apply { isAlwaysOnTop = true; isVisible = true; dispose() } }
+        val room = app.config.roomName
+        if (engine.ptz.available != true || app.rooms().firstOrNull { it.name == room }?.views?.get(app.config.mode.name) == null) {
+            ask(JOptionPane("Нужна поворотная камера и сохранённое положение комнаты «$room» для режима «${app.config.mode.title}»\n" +
+                "(поверните камеру и сохраните зоны).", JOptionPane.INFORMATION_MESSAGE), "Камера стоит правильно")
+            return
+        }
+        val options = arrayOf("Снять карту", "Отмена")
+        val pane = JOptionPane("Запомню нынешний вид для комнаты «$room» и сниму карту комнаты: камера сделает круг\n" +
+            "(около 2 минут, анализ на это время на паузе) и вернётся сюда. Лучше, чтобы в кадре никого не было.\n" +
+            "Карта нужна отдельно для дня и для ночи — снимите её и при свете, и в темноте.",
+            JOptionPane.QUESTION_MESSAGE, JOptionPane.DEFAULT_OPTION, null, options, options[0])
+        ask(pane, "Камера стоит правильно?")
+        if (pane.value != options[0]) return
+        showInfo("Запоминаю вид и снимаю карту — камера сделает круг…")
+        engine.ptz.buildMap { r ->
+            SwingUtilities.invokeLater { showInfo(r); if (!isVisible) Notifier.post("Видеоняня", r, sound = false) }
+        }
+    }
+
     fun openSettings() { if (!isVisible) appUi.showWindow(); SettingsDialog(this, appUi).isVisible = true }
     private fun openZones(layer: Int? = null) { if (!isVisible) appUi.showWindow(); ZoneEditor(this, appUi, layer).isVisible = true }
     fun openZonesFor(layer: Int) = openZones(layer)
@@ -214,6 +243,7 @@ class MainWindow(private val appUi: AppUi) : JFrame("Видеоняня") {
                 showInfo("Ищу положение комнаты «$cur»…")
                 engine.ptz.alignNow { r -> showInfo(r.replaceFirstChar { it.uppercase() }) }
             } })
+            m.add(JMenuItem("📌 Камера стоит правильно — запомнить вид и снять карту…").apply { addActionListener { rememberViewAndMap() } })
             m.addSeparator()
         }
         for (r in rooms) m.add(JMenuItem((if (r == app.config.roomName) "● " else "    ") + r).apply {
@@ -224,7 +254,8 @@ class MainWindow(private val appUi: AppUi) : JFrame("Видеоняня") {
                     app.switchRoom(r, manual = false); app.clearRoomNotice()
                     showInfo("Комната «$r»: поворачиваю камеру в сохранённое положение…")
                     engine.ptz.alignNow { res ->
-                        if (res.startsWith("камера в положении") || res.startsWith("нашёл")) app.switchRoom(r)
+                        if (res.startsWith("камера в положении") || res.startsWith("камера на месте") || res.startsWith("нашёл") ||
+                            res == PtzController.LIGHT_CHANGED) app.switchRoom(r)
                         showInfo(res.replaceFirstChar { it.uppercase() })
                     }
                 } else { app.switchRoom(r); showInfo("Комната «$r»: зоны загружены") }

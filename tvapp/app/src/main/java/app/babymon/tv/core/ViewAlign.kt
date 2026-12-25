@@ -10,15 +10,22 @@ import kotlin.math.sqrt
  */
 data class CamView(val x: Float, val y: Float, val thumb: ByteArray?, val night: ByteArray? = null) {
     /**
-     * Эталоны вида для света (день / ночь-ИК): несколько вариантов подряд по W×H байт — солнце в окне, лампа,
-     * пасмурно; первый — самый свежий. Сверяем со всеми.
+     * Эталоны вида для света (день / ночь-ИК): несколько вариантов подряд по W×H байт. Первый — сохранённый
+     * человеком (зоны, «Камера стоит правильно»), его автоматические варианты (солнце, лампа) не вытесняют.
      */
     fun refs(colorful: Boolean): List<ByteArray> = ViewAlign.split(if (colorful) thumb else night)
     fun ref(colorful: Boolean) = refs(colorful).firstOrNull()
     /** Заменить все эталоны этого света одним (зоны сохранили, «запомнить вид» по кнопке). */
     fun withRef(colorful: Boolean, t: ByteArray?) = if (colorful) copy(thumb = t) else copy(night = t)
-    /** Добавить вариант эталона (свет другой), самый старый сверх [ViewAlign.MAX_REFS] — убрать. */
-    fun addRef(colorful: Boolean, t: ByteArray) = withRef(colorful, ViewAlign.join((listOf(t) + refs(colorful)).take(ViewAlign.MAX_REFS)))
+    /**
+     * Добавить автоматический вариант эталона (свет другой): первый (человека) остаётся, среди остальных
+     * самый старый сверх [ViewAlign.MAX_REFS] уходит. Эталона ещё нет — новый становится первым.
+     */
+    fun addRef(colorful: Boolean, t: ByteArray): CamView {
+        val r = refs(colorful)
+        val list = if (r.isEmpty()) listOf(t) else listOf(r[0], t) + r.drop(1)
+        return withRef(colorful, ViewAlign.join(list.take(ViewAlign.MAX_REFS)))
+    }
     override fun equals(other: Any?) = other is CamView && x == other.x && y == other.y &&
         (thumb?.contentEquals(other.thumb) ?: (other.thumb == null)) && (night?.contentEquals(other.night) ?: (other.night == null))
     override fun hashCode() = x.hashCode() * 31 + y.hashCode()
@@ -33,10 +40,16 @@ object ViewAlign {
     const val H = 72
     private const val TOP = 6                 // строка с датой/временем камеры — не сравниваем
 
-    /** Поворот на 1 единицу ONVIF сдвигает картинку на столько ширин кадра (замерено на Tapo C220: 0,1 → 19,5 %). */
-    const val WIDTHS_PER_PAN = 1.95f
-    /** Наклон на 1 единицу — столько высот кадра (0,2 → 8,3 %). */
-    const val HEIGHTS_PER_TILT = 0.415f
+    /**
+     * Поворот на 1 единицу ONVIF сдвигает картинку на столько ширин кадра. Замерено обходом Tapo C220 по сетке:
+     * при наклоне от −1 до 0 поворот на 0,125 — 0,29…0,33 ширины (когда камера смотрит вверх — меньше).
+     */
+    const val WIDTHS_PER_PAN = 2.4f
+    /** Наклон на 1 единицу — столько высот кадра (среднее; у нижнего края меньше — см. [heightsPerTilt]). */
+    const val HEIGHTS_PER_TILT = 0.85f
+
+    /** Высот кадра на единицу наклона около y: у нижнего края (−1…−0,75) ≈ 0,56, выше ≈ 0,83–0,94 (замерено обходом). */
+    fun heightsPerTilt(y: Float) = if (y < -0.75f) 0.6f else 0.88f
     /**
      * Корреляция контуров, с которой считаем, что это тот же вид. На настоящем обзоре комнаты (ночь, ИК):
      * то же место 0,63, сдвиг на 22° — 0,45, чужие места — не выше 0,25.
@@ -102,6 +115,8 @@ object ViewAlign {
         /** Насколько повернуть камеру, чтобы вид совпал с эталоном. */
         val panFix get() = -dx / WIDTHS_PER_PAN
         val tiltFix get() = -dy / HEIGHTS_PER_TILT
+        /** Поправка наклона с учётом того, где камера сейчас (масштаб у нижнего края другой). */
+        fun tiltFixAt(y: Float) = -dy / heightsPerTilt(y)
     }
 
     /**
@@ -115,6 +130,10 @@ object ViewAlign {
         val up = match(edges(refGray), edges(curGray), maxDx, maxDy, H / 2)
         return if (up.score > full.score) up.copy(upper = true) else full
     }
+
+    /** Сравнение по готовым контурам ([edges]) — когда эталон сравнивается много раз (карта), контуры считаем один раз. */
+    fun matchEdges(refEdges: ByteArray, curEdges: ByteArray, maxDx: Float = 0.5f, maxDy: Float = 0.3f): Match =
+        match(refEdges, curEdges, maxDx, maxDy, H)
 
     private fun match(ref: ByteArray, cur: ByteArray, maxDx: Float, maxDy: Float, bottom: Int): Match {
         val r2 = half(ref); val c2 = half(cur)

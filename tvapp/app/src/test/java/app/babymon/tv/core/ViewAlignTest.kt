@@ -57,9 +57,11 @@ class ViewAlignTest {
         var v = CamView(0.1f, -0.9f, a)
         v = v.addRef(true, b).addRef(true, c)
         assertEquals(3, v.refs(true).size)
-        assertTrue(v.refs(true)[0].contentEquals(c) && v.refs(true)[2].contentEquals(a))
-        v = v.addRef(true, d)                                  // сверх трёх — самый старый уходит
-        assertEquals(listOf(d, c, b).map { it.toList() }, v.refs(true).map { it.toList() })
+        // первый — эталон человека, он остаётся первым; автоматические — после него, свежий раньше
+        assertTrue(v.refs(true)[0].contentEquals(a) && v.refs(true)[1].contentEquals(c) && v.refs(true)[2].contentEquals(b))
+        v = v.addRef(true, d)                                  // сверх трёх — уходит самый старый автоматический
+        assertEquals(listOf(a, d, c).map { it.toList() }, v.refs(true).map { it.toList() })
+        assertEquals(listOf(b).map { it.toList() }, CamView(0f, 0f, null).addRef(true, b).refs(true).map { it.toList() })
         assertTrue(v.refs(false).isEmpty())
         // хранение: base64 с несколькими вариантами читается обратно
         val main = ViewAlign.encodeMain(v.thumb); val extra = ViewAlign.encodeExtra(v.thumb)
@@ -107,10 +109,11 @@ class ViewAlignTest {
         }
         val pan = ViewAlign.match(t("a0"), t("a1"))
         println("поворот +0.1: $pan, поправка ${pan.panFix}")
-        assertTrue(pan.good); assertEquals(-0.1f, pan.panFix, 0.015f); assertEquals(0f, pan.tiltFix, 0.03f)
+        // масштабы теперь замеряет обход по сетке (карта); здесь — только направление поправок
+        assertTrue(pan.good && pan.panFix < 0 && abs(pan.tiltFix) < 0.05f)
         val tilt = ViewAlign.match(t("t0"), t("t1"))
         println("наклон +0.2: $tilt, поправка ${tilt.tiltFix}")
-        assertTrue(tilt.good); assertEquals(-0.2f, tilt.tiltFix, 0.04f); assertEquals(0f, tilt.panFix, 0.015f)
-        assertTrue(ViewAlign.match(t("a0"), t("a2")).let { it.good && kotlin.math.abs(it.panFix) < 0.01f })
+        assertTrue(tilt.good && tilt.tiltFix < 0 && abs(tilt.panFix) < 0.015f)
+        assertTrue(ViewAlign.match(t("a0"), t("a2")).let { it.good && abs(it.panFix) < 0.01f })
     }
 }

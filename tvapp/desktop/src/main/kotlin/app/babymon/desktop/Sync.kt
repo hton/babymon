@@ -1,5 +1,6 @@
 package app.babymon.desktop
 
+import app.babymon.tv.core.MapSync
 import app.babymon.tv.core.PtzLeader
 import app.babymon.tv.core.Config
 import app.babymon.tv.core.Logger
@@ -76,6 +77,8 @@ class SyncManager(private val app: AppState, private val prefs: Prefs) {
     fun start() {
         PtzLeader.myId = myId; PtzLeader.myKind = "mac"; PtzLeader.started()
         loadPeers()
+        // карту сняли здесь — новая метка в документе, соседи заберут саму карту запросом /map
+        app.maps.onLocalChange = { colorful, id -> exec.execute { saveDoc(MapSync.stamp(doc, colorful, id, System.currentTimeMillis())); markChanged(); syncAll() } }
         if (peers.isEmpty()) startupSynced = true
         exec.execute {
             runCatching { snapshot() }.onFailure { Logger.e(TAG, "snapshot", it) }
@@ -231,9 +234,24 @@ class SyncManager(private val app: AppState, private val prefs: Prefs) {
         val text = http.newCall(req).execute().use { r -> check(r.isSuccessful) { "HTTP ${r.code}" }; r.body!!.string() }
         val plain = SyncCrypto.decrypt(p.secret, Base64.getDecoder().decode(text.trim())) ?: error("не расшифровано")
         exec.submit { mergeIn(SyncDoc.decode(String(plain))) }.get()
+        fetchMaps(p)
         p.lastSync = System.currentTimeMillis(); p.online = true; savePeers()
         true
     }.getOrElse { Logger.w(TAG, "обмен с «${p.name}» не удался: ${it.message}"); p.online = false; false }
+
+    /** Забрать у соседа карты, метки которых в документе новее наших (у старых версий /map нет — просто не заберём). */
+    private fun fetchMaps(p: Peer) {
+        val host = p.host ?: return
+        for ((colorful, id) in MapSync.missing(doc, app.maps)) runCatching {
+            val body = Base64.getEncoder().encodeToString(SyncCrypto.encrypt(p.secret, id.toByteArray()))
+            val req = Request.Builder().url(url(host, p.port, "/map")).header("X-Peer", myId)
+                .post(body.toRequestBody("text/plain".toMediaType())).build()
+            val text = mapHttp.newCall(req).execute().use { r -> if (r.code == 404) return@runCatching; check(r.isSuccessful) { "HTTP ${r.code}" }; r.body!!.string() }
+            val blob = SyncCrypto.decrypt(p.secret, Base64.getDecoder().decode(text.trim())) ?: error("не расшифровано")
+            if (app.maps.putSynced(colorful, id, blob)) Logger.i(TAG, "получена карта для ${if (colorful) "дня" else "ночи"} от «${p.name}»")
+        }.onFailure { Logger.w(TAG, "карта от «${p.name}»: ${it.message}") }
+    }
+    private val mapHttp by lazy { http.newBuilder().readTimeout(20, TimeUnit.SECONDS).build() }
 
     private fun url(host: String, port: Int, path: String): String {
         val h = if (host.contains(':')) "[" + host.substringBefore('%') + "]" else host
@@ -299,6 +317,14 @@ class SyncManager(private val app: AppState, private val prefs: Prefs) {
             when (s.uri) {
                 "/pair" -> pair(body)
                 "/sync" -> sync(s.headers["x-peer"] ?: "", body)
+                "/map" -> {
+                    // карта по метке (только связанным устройствам, запрос и ответ зашифрованы)
+                    val p = peers.firstOrNull { it.id == s.headers["x-peer"] } ?: return newFixedLengthResponse(Response.Status.FORBIDDEN, "text/plain", "unknown")
+                    val id = SyncCrypto.decrypt(p.secret, Base64.getDecoder().decode(body.trim()))?.let { String(it) }
+                        ?: return newFixedLengthResponse(Response.Status.FORBIDDEN, "text/plain", "key")
+                    val blob = app.maps.blob(id) ?: return notFound()
+                    text(Base64.getEncoder().encodeToString(SyncCrypto.encrypt(p.secret, blob)))
+                }
                 "/unlink" -> {
                     val id = s.headers["x-peer"] ?: ""
                     val p = peers.firstOrNull { it.id == id }
@@ -351,6 +377,7 @@ class SyncManager(private val app: AppState, private val prefs: Prefs) {
             }
             val remote = SyncDoc.decode(String(plain))
             val out = exec.submit<String> { mergeIn(remote); doc.encode() }.get()
+            p!!.let { pp -> io.execute { fetchMaps(pp) } }
             p!!.lastSync = System.currentTimeMillis(); p.online = true
             return text(Base64.getEncoder().encodeToString(SyncCrypto.encrypt(p.secret, out.toByteArray())))
         }

@@ -10,6 +10,8 @@ import app.babymon.tv.core.SceneFingerprint
 class BabymonApp : Application() {
     lateinit var store: ConfigStore
         private set
+    /** Карты места камеры (день / ночь) — снимаются по кнопке «Камера стоит правильно». */
+    val maps by lazy { app.babymon.tv.core.MapStore(java.io.File(filesDir, "maps")) }
     @Volatile var config: Config = Config()
         private set
 
