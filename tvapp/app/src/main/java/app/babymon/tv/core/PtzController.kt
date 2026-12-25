@@ -90,13 +90,14 @@ class PtzController(private val host: Host, threads: java.util.concurrent.Thread
         if (lastSeen == null || !ViewAlign.near(p.first, lastSeen!!.first, 0.003f) || !ViewAlign.near(p.second, lastSeen!!.second, 0.003f)) {
             lastSeen = p; lastChangeAt = now; return@execute       // камера ещё поворачивается — дождёмся остановки
         }
-        val t = host.target() ?: return@execute
+        val saved = host.target() ?: return@execute
+        val t = eff(saved)
         if (!leader()) return@execute              // поворачивает и запоминает вид другая видеоняня
         if (atTarget(p, t)) { maybeLearn(t, now); return@execute }
         if (!c.ptzAuto || now < holdUntil) return@execute
         // остановку замечаем с опозданием до одного опроса — его и вычитаем
         if (now - lastChangeAt < (c.ptzReturnSec * 1000).toLong() - 2 * POLL_MS) return@execute
-        align(c, t, "камеру повернули")
+        align(c, saved, "камеру повернули")
     }
 
     /** Режим или комната сменились (или запуск): сразу в положение. Не поменялись — не трогаем. */
@@ -141,7 +142,7 @@ class PtzController(private val host: Host, threads: java.util.concurrent.Thread
         if (!leader()) return@execute
         val t = host.target() ?: return@execute
         val p = read(c) ?: return@execute
-        if (atTarget(p, t) && !search && !(verify && (host.map(true) != null || host.map(false) != null))) return@execute
+        if (atTarget(p, eff(t)) && !search && !(verify && (host.map(true) != null || host.map(false) != null))) return@execute
         align(c, t, why, force = search)
     }
 
@@ -203,8 +204,20 @@ class PtzController(private val host: Host, threads: java.util.concurrent.Thread
 
     private fun atTarget(p: Pair<Float, Float>, t: CamView) = ViewAlign.near(p.first, t.x, 0.01f) && ViewAlign.near(p.second, t.y, 0.01f)
 
+    /**
+     * Сверка довела камеру дальше, чем позволено без обзора (координаты камеры сместились, а эталон верный):
+     * сохранённое положение не переносим (это решает карта или человек), но до перезапуска помним, где вид
+     * совпал, — иначе опрос счёл бы камеру «повёрнутой» и возвращал бы её туда-обратно.
+     */
+    @Volatile private var corrected: Pair<CamView, CamView>? = null
+    private fun eff(t: CamView): CamView = corrected?.takeIf { sameView(it.first, t) }?.second ?: t
+    /** Тот же сохранённый вид (host.target() каждый раз новый объект — сравниваем содержимое). */
+    private fun sameView(a: CamView, b: CamView) = a.x == b.x && a.y == b.y &&
+        (a.thumb ?: ByteArray(0)).contentEquals(b.thumb ?: ByteArray(0)) && (a.night ?: ByteArray(0)).contentEquals(b.night ?: ByteArray(0))
+
     /** Повернуть в положение t, проверить вид, при необходимости найти. Возвращает итог для человека. */
-    private fun align(c: Config, t: CamView, why: String, force: Boolean = false): String {
+    private fun align(c: Config, saved: CamView, why: String, force: Boolean = false): String {
+        val t = eff(saved)
         val o = onvif(c)
         var start = read(c) ?: return "камера не отвечает"
         Logger.i(TAG, "поворот камеры в положение (${t.x}, ${t.y}): $why")
@@ -231,7 +244,9 @@ class PtzController(private val host: Host, threads: java.util.concurrent.Thread
             if (refs.isEmpty() && others.isEmpty()) { finish(null, moved, false); return "камера повёрнута (эталона для ${if (colorful) "дня" else "ночи"} пока нет)" }
             if (refs.isNotEmpty()) refine(o, refs, t.x, t.y, t)?.let {
                 // без обзора сохранённое положение только подправляем (мелкая неточность возврата), не переносим
-                val keep = abs(it.x - t.x) <= 0.03f && abs(it.y - t.y) <= 0.06f
+                val keep = abs(it.x - saved.x) <= 0.03f && abs(it.y - saved.y) <= 0.06f
+                corrected = if (keep) null else saved to it
+                if (!keep) Logger.i(TAG, "вид совпал в (%.3f, %.3f), а сохранено (%.3f, %.3f) — координаты камеры сместились? Сохранённое не меняю; «Камера стоит правильно» снимет карту".format(it.x, it.y, saved.x, saved.y))
                 finish(if (keep) it else null, true, false); return "камера в положении режима (${sec(t0)})"
             }
             // вид не тот: обзор (не чаще раза в 10 мин, если не по кнопке)
