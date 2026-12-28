@@ -66,7 +66,8 @@ class ZoneEditorActivity : Activity() {
             addView(Ui.button(context, "Очистить") { grid.current().clear(); grid.invalidate(); updateInfo() }); addView(gap())
             addView(Ui.button(context, "Сохранить") { save() }); addView(gap())
             // значки вместо надписей — чтобы весь ряд влез в ширину экрана
-            addView(iconButton(DpadIcon(), "Повернуть камеру") { turnCamera() }); addView(gap())
+            camBtn = iconButton(DpadIcon(), "Повернуть камеру") { turnCamera() }
+            addView(camBtn); addView(gap())
             addView(iconButton(QrIcon(), "Отметить зоны с телефона") {
                 phoneOpened = BabymonApp.of(context).config    // что было сохранено до телефона
                 startActivity(android.content.Intent(context, ZonePhoneActivity::class.java))
@@ -91,10 +92,12 @@ class ZoneEditorActivity : Activity() {
         grid.onBrush = { updateInfo() }
         setContentView(col)
         updateInfo()
-        grid.requestFocus()
+        // сначала — поворот камеры (обычно зоны начинают с того, что направляют камеру); к сетке — стрелкой вверх
+        camBtn?.requestFocus() ?: grid.requestFocus()
     }
 
     private var phoneOpened: app.babymon.tv.core.Config? = null
+    private var camBtn: View? = null
 
     /** Кнопка-значок: фокус и нажатие как у обычной, значок рисуется поверх. */
     private fun iconButton(icon: android.graphics.drawable.Drawable, what: String, onClick: () -> Unit) =
@@ -257,7 +260,7 @@ class ZoneEditorActivity : Activity() {
         arrows.forEach { it.visibility = if (show) View.VISIBLE else View.GONE }
         grid.isFocusable = !show
         if (show) { ptz?.tick(); updatePtzState(); ptzBar.postDelayed({ updatePtzState() }, 800); if (Platform.tv) ptzBar.requestFocus() }
-        else grid.requestFocus()
+        else camBtn?.requestFocus() ?: grid.requestFocus()
     }
 
     private fun updatePtzState() {
@@ -271,11 +274,17 @@ class ZoneEditorActivity : Activity() {
         }
     }
 
+    /** Нажатия, пока камера едет, не теряются: складываются и уходят одним поворотом. */
+    private var pendX = 0f
+    private var pendY = 0f
     private fun ptzStep(dx: Float, dy: Float) {
         val ptz = MonitorService.instance?.ptz ?: return
-        if (ptzMoving) return
+        if (ptzMoving) { pendX += dx; pendY += dy; return }
         ptzMoving = true
-        ptz.nudge(dx, dy) { ptzMoving = false; updatePtzState() }
+        ptz.nudge(dx, dy) {
+            ptzMoving = false; updatePtzState()
+            if (pendX != 0f || pendY != 0f) { val x = pendX; val y = pendY; pendX = 0f; pendY = 0f; ptzStep(x, y) }
+        }
     }
 
     private fun turnCamera() = showPtzBar(true)
@@ -314,9 +323,9 @@ class ZoneEditorActivity : Activity() {
     }
 }
 
-private const val STEP_X = 0.008f    // ≈ 1,5°, 1,6 % кадра — точная настройка
-private const val STEP_Y = 0.025f    // ≈ 1 % кадра
-private const val COARSE = 6f        // долгое нажатие: ≈ 9° / 6 % кадра
+private const val STEP_X = 0.012f    // ≈ 2°, 3 % ширины кадра
+private const val STEP_Y = 0.035f    // ≈ 3 % высоты кадра
+private const val COARSE = 6f        // долгое нажатие: ≈ 13° / 17 % кадра
 
 class GridEditorView(ctx: Context, zones0: GridMask, ignore0: GridMask, danger0: GridMask) : View(ctx) {
     var zones = zones0; private set

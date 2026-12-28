@@ -118,11 +118,21 @@ class ZoneEditor(owner: MainWindow, private val appUi: AppUi, layer0: Int?) : JD
         grid.repaint()
     }
 
+    /** Нажатия, пока камера едет, не теряются: складываются и уходят одним поворотом. */
+    private var pendX = 0f
+    private var pendY = 0f
     private fun ptzStep(dx: Float, dy: Float, coarse: Boolean) {
-        if (ptzMoving || appUi.engine.ptz.available != true) return
-        ptzMoving = true
+        if (appUi.engine.ptz.available != true) return
         val k = if (coarse) COARSE else 1f
-        appUi.engine.ptz.nudge(dx * STEP_X * k, dy * STEP_Y * k) { SwingUtilities.invokeLater { ptzMoving = false; updatePtz() } }
+        move(dx * STEP_X * k, dy * STEP_Y * k)
+    }
+    private fun move(dx: Float, dy: Float) {
+        if (ptzMoving) { pendX += dx; pendY += dy; return }
+        ptzMoving = true
+        appUi.engine.ptz.nudge(dx, dy) { SwingUtilities.invokeLater {
+            ptzMoving = false; updatePtz()
+            if (pendX != 0f || pendY != 0f) { val x = pendX; val y = pendY; pendX = 0f; pendY = 0f; move(x, y) }
+        } }
     }
 
     private fun pickRoom() {
@@ -151,8 +161,8 @@ class ZoneEditor(owner: MainWindow, private val appUi: AppUi, layer0: Int?) : JD
     }
 
     companion object {
-        const val STEP_X = 0.008f    // ≈ 1,5° — точная настройка (как на ТВ)
-        const val STEP_Y = 0.025f
+        const val STEP_X = 0.012f    // ≈ 2°, 3 % ширины кадра (как на ТВ)
+        const val STEP_Y = 0.035f
         const val COARSE = 6f
     }
 }
