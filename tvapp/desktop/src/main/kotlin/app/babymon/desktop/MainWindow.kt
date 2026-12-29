@@ -68,13 +68,16 @@ class MainWindow(private val appUi: AppUi) : JFrame("Видеоняня") {
 
     init {
         defaultCloseOperation = DO_NOTHING_ON_CLOSE
+        // окно закрыли (в строку меню) или свернули в Dock — картинку никто не видит: Мак на лёгком потоке,
+        // а при выключенном наблюдении видео отключается (2K процессором — ~40 % Мака, батарея)
+        fun shown() = isVisible && extendedState and java.awt.Frame.ICONIFIED == 0
         addWindowListener(object : WindowAdapter() {
             override fun windowClosing(e: WindowEvent) = hideToMenuBar()
+            override fun windowIconified(e: WindowEvent) = engine.setWindowShown(false)
+            override fun windowDeiconified(e: WindowEvent) = engine.setWindowShown(shown())
         })
-        // окно закрыли (в строку меню) — Мак на лёгком потоке, а при выключенном наблюдении видео отключается;
-        // свёрнутое в Dock окно считается открытым
         addComponentListener(object : java.awt.event.ComponentAdapter() {
-            override fun componentShown(e: java.awt.event.ComponentEvent) = engine.setWindowShown(true)
+            override fun componentShown(e: java.awt.event.ComponentEvent) = engine.setWindowShown(shown())
             override fun componentHidden(e: java.awt.event.ComponentEvent) = engine.setWindowShown(false)
         })
         minimumSize = Dimension(720, 480)
