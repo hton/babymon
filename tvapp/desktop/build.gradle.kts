@@ -7,8 +7,8 @@ plugins {
 }
 
 /** Версия приложения для Mac (номер сборки растёт с каждой выпущенной версией — для синхронизации настроек). */
-val appVersion = "0.9.18"
-val appBuild = 19
+val appVersion = "0.9.19"
+val appBuild = 20
 
 kotlin { jvmToolchain(17) }
 

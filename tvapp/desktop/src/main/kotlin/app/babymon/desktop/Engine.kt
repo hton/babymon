@@ -188,6 +188,7 @@ class Engine(private val app: AppState) : Monitor.Listener, PtzController.Host {
     fun setWindowShown(shown: Boolean) {
         if (shown == windowShown) return
         windowShown = shown; hiddenAt = monoMs()
+        Logger.i(TAG, if (shown) "окно на экране" else "окно закрыто или свёрнуто — через 10 с видео полегче")
         if (shown) main.execute { guard { ensureCamera() } }      // открыли — сразу полное видео
     }
 

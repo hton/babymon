@@ -39,6 +39,7 @@ class AppUi(val app: AppState, val engine: Engine, val sync: SyncManager, privat
         window.isVisible = true
         if (window.extendedState and Frame.ICONIFIED != 0) window.extendedState = window.extendedState and Frame.ICONIFIED.inv()
         window.toFront(); window.requestFocus()
+        engine.setWindowShown(true)
     }
 
     companion object {

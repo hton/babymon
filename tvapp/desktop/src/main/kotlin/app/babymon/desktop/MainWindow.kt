@@ -157,6 +157,8 @@ class MainWindow(private val appUi: AppUi) : JFrame("Видеоняня") {
 
     fun hideToMenuBar() {
         isVisible = false
+        // сообщаем сами: после dispose() система «окно скрыто» не присылает — и видео оставалось 2K
+        engine.setWindowShown(false)
         // системное окно убираем совсем: при открытии macOS создаст новое на текущем рабочем столе,
         // а не вернёт на тот, где окно появилось впервые (положение и размер Swing сохраняет)
         dispose()
