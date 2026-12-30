@@ -433,6 +433,18 @@ class MainActivity : Activity() {
                 icon(StatusIcons.camera(st?.connected == true), px)
                 if (st?.connected != true) append(" ").append(st?.stream ?: "запуск…")
                 val sep0 = if (st?.connected == true) "  " else sep        // за одним значком — в той же строке
+                // карта комнаты: ☀ — виды для цветной картинки, ☾ — для ИК (серые — нет); где камера по картинке
+                val ptz = svc?.ptz?.takeIf { it.available == true }
+                if (ptz != null) {
+                    val l = ptz.lights
+                    append("  ")
+                    if (l == null) append("карты нет")
+                    else {
+                        fun mark(ch: String, on: Boolean) { val i = length; append(ch); setSpan(android.text.style.ForegroundColorSpan(if (on) 0xFFFFCC00.toInt() else StatusIcons.GRAY), i, length, android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE) }
+                        mark("☀", l.first); mark("☾", l.second)
+                    }
+                    ptz.place.takeIf { it.isNotEmpty() }?.let { append(" ").append(it) }
+                }
                 if (!cfg.monitorOn) append(sep0).append("⏸ Пауза")
                 else if (cfg.mode == Mode.SAFE) {
                     if (cfg.danger.count() == 0) append(sep0).append("⚠ опасные зоны не отмечены — кнопка «Зоны»")

@@ -98,11 +98,18 @@ class PtzController(private val host: Host, threads: java.util.concurrent.Thread
         if (c.cameraUser.isEmpty()) return@execute
         val p = read(c) ?: return@execute
         val now = monoMs()
-        if (byMap(c) != null) {
+        val bm = byMap(c)
+        lights = bm?.second?.let { m ->
+            val g = m.targets[c.mode.name]
+            fun has(l: Boolean) = if (g != null) m.hasLight(l, g.x, g.y) else m.keys.any { it.colorful == l }
+            has(true) to has(false)
+        }
+        if (bm == null || !c.monitorOn) place = ""
+        if (bm != null) {
             // по карте: решает только картинка (координаты — лишь для команды поворота и сохранения зон)
             if (!c.monitorOn || now - lastCheckAt < CHECK_MS) return@execute
             val t = host.target() ?: return@execute
-            if (!leader()) return@execute
+            if (!leader()) { place = ""; return@execute }
             lastCheckAt = now
             check(c, t, p, now)
             return@execute
@@ -171,11 +178,14 @@ class PtzController(private val host: Host, threads: java.util.concurrent.Thread
      * - узнала нужное место — ничего;
      * - узнала другое место на двух сверках подряд (стоит там не меньше «Возвращать камеру через») — вернуть,
      *   кто бы ни был в кадре и как бы её ни повернули (рукой координаты камеры не меняются);
-     * - не узнала — не крутим (другой свет или кадр закрыт); вид при новом свете карта запомнит ([extend]).
+     * - не узнала — не крутим (другой свет или кадр закрыт).
+     * Карта пополняется видом при новом свете по «цепочке»: камера была на месте, и с тех пор картинка не сдвигалась
+     * (переключение подсветки — между двумя сверками); в кадре никого — вид у цели записывается.
      */
     private fun checkByMap(c: Config, t: CamView, now: Long, xf: XFeat, map: PlaceMap) {
         val (gray, colorful) = host.currentGray() ?: return
         val q = xf.extract(gray)
+        if (colorful) irSince = -1L else if (irSince < 0) irSince = now
         val mode = c.mode.name
         val tg = map.targets[mode]
         val goal = tg?.takeIf { it.stamp == stamp(t) }?.let { it.x to it.y }
@@ -187,41 +197,67 @@ class PtzController(private val host: Host, threads: java.util.concurrent.Thread
         }
         lastFix = fix?.let { it.x to it.y }
         if (goal == null) {
-            // положение режима сохранили заново (зоны, кнопка) или подтвердили эталоном — цель там, где камера сейчас
+            // положение режима сохранили заново (зоны, кнопка) или подтвердили эталоном — цель там, где камера сейчас;
+            // записываем, только если у этого места есть кадры карты этого света (иначе наклон по картинке неточен)
             if (fix != null && (tg != null || pin == mode)) {
-                pin = null
-                host.savePlaceMap(map.withTarget(mode, PlaceMap.Target(fix.x, fix.y, stamp(t))))
-                Logger.i(TAG, "карта: положение режима «$mode» — (%.3f, %.2f) по картинке".format(fix.x, fix.y))
-                inPlaceLight = colorful; away = null
-            }
+                if (map.hasLight(colorful, fix.x, fix.y)) {
+                    pin = null; waitPin = false
+                    host.savePlaceMap(map.withTarget(mode, PlaceMap.Target(fix.x, fix.y, stamp(t))))
+                    host.info("Карта: положение режима «${c.mode.title}» записано по картинке")
+                    Logger.i(TAG, "карта: положение режима «$mode» — (%.3f, %.2f)".format(fix.x, fix.y))
+                    away = null; chainStart(q, colorful, now)
+                } else {
+                    if (!waitPin) host.info("Карта: положение режима «${c.mode.title}» сохранено — в карту запишу, когда будет ${if (colorful) "ИК-подсветка" else "цветная картинка"} (для этого света видов у места нет)")
+                    waitPin = true
+                    place = "положение запишу в карту при ${if (colorful) "ИК" else "цветной картинке"}"
+                }
+            } else place = "положение режима не на карте"
             return
         }
         // свет, для которого у цели есть кадры карты; нет (ночь при дневной карте) — наклон по картинке неточен
         val sameLight = map.hasLight(colorful, goal.first, goal.second)
-        if (colorful) irSince = -1L else if (irSince < 0) irSince = now
-        if (fix == null) { away = null; if (!nightMap(c, map, colorful, goal, now)) extend(map, q, colorful, goal, now); return }
-        // на месте — с запасом на шум оценки и люфт (у упора наклон по картинке гуляет на ±0,03); доводка при возврате точнее
-        val dx = abs(PlaceMap.dPan(fix.x, goal.first)); val dy = abs(fix.y - goal.second)
-        if (if (sameLight) dx < AWAY_X && dy < AWAY_Y else dx < AWAY_X_WEAK) {
-            if (sameLight) inPlaceLight = colorful
-            away = null; lostFix = null
-            if (!nightMap(c, map, colorful, goal, now)) extend(map, q, colorful, goal, now)
+        if (fix != null) {
+            val dx = abs(PlaceMap.dPan(fix.x, goal.first)); val dy = abs(fix.y - goal.second)
+            // на месте — с запасом на шум оценки и люфт (у упора наклон по картинке гуляет на ±0,03); доводка при возврате точнее
+            if (if (sameLight) dx < AWAY_X && dy < AWAY_Y else dx < AWAY_X_WEAK) {
+                away = null; lostFix = null
+                place = "на месте"
+                if (sameLight) {
+                    chainStart(q, colorful, now)
+                    nightMap(c, map, colorful, goal, now)
+                } else learnLight(c, map, xf, q, colorful, goal, now)
+                return
+            }
+        } else {
+            away = null
+            place = if (!colorful && !sameLight) "вид не узнан — ночных видов на карте нет" else "вид не узнан — кадр закрыт или свет другой?"
+            learnLight(c, map, xf, q, colorful, goal, now)          // цепочка «на месте» цела — «на месте»
             return
         }
         // в другом месте: вернуть, когда постоит там (две сверки подряд одно и то же место)
-        inPlaceLight = null; prevQ = null
+        chainQ = null
         val a = away
-        if (a == null || abs(PlaceMap.dPan(a.first.first, fix.x)) > 0.02f || abs(a.first.second - fix.y) > 0.06f) { away = (fix.x to fix.y) to now; return }
-        if (!c.ptzAuto || now < holdUntil) return
-        if (now - a.second < (c.ptzReturnSec * 1000).toLong()) return
-        lostFix?.let { if (abs(PlaceMap.dPan(it.first, fix.x)) < 0.02f && abs(it.second - fix.y) < 0.06f) return }   // отсюда уже не вышло — ждём человека
+        if (a == null || abs(PlaceMap.dPan(a.first.first, fix.x)) > 0.02f || abs(a.first.second - fix.y) > 0.06f) {
+            away = (fix.x to fix.y) to now; place = "повёрнута"; return
+        }
+        lostFix?.let { if (abs(PlaceMap.dPan(it.first, fix.x)) < 0.02f && abs(it.second - fix.y) < 0.06f) { place = "повёрнута — не смог вернуть, поверните камеру сами"; return } }
+        if (!c.ptzAuto) { place = "повёрнута (автовозврат выключен)"; return }
+        if (now < holdUntil) { place = "повёрнута"; return }
+        val left = (c.ptzReturnSec * 1000).toLong() - (now - a.second)
+        if (left > 0) { place = "повёрнута — верну через ${(left + 999) / 1000} с"; return }
         Logger.i(TAG, "по карте камера не на месте: смотрит (%.3f, %.2f), нужно (%.3f, %.2f)".format(fix.x, fix.y, goal.first, goal.second))
         lostFix = fix.x to fix.y        // не выйдет — отсюда больше не пробует (удачный возврат сбросит)
+        place = "возвращаю…"
         Logger.i(TAG, "итог: " + align(c, t, "камеру повернули"))
     }
 
     /** Метка сохранённого положения режима: первые эталоны дня и ночи (сохранили зоны или нажали кнопку — другая). */
     private fun stamp(t: CamView): Int = (t.refs(true).firstOrNull()?.contentHashCode() ?: 0) * 31 + (t.refs(false).firstOrNull()?.contentHashCode() ?: 0)
+
+    /** Где камера по картинке — для строки состояния («на месте», «повёрнута — верну через 12 с»…); пусто — не следим. */
+    @Volatile var place = ""
+    /** Карта комнаты: есть ли виды для цветной картинки и для ИК около положения режима; null — карты нет. */
+    @Volatile var lights: Pair<Boolean, Boolean>? = null
 
     /** Где по карте камера была на прошлой сверке (null — не узнана). */
     @Volatile private var lastFix: Pair<Float, Float>? = null
@@ -230,32 +266,59 @@ class PtzController(private val host: Host, threads: java.util.concurrent.Thread
     private var away: Pair<Pair<Float, Float>, Long>? = null
     /** Возврат по карте не удался отсюда: сама больше не пробует, пока камеру не повернут или не нажмут кнопку. */
     @Volatile private var lostFix: Pair<Float, Float>? = null
-    /** Свет на последней сверке, где камера была на месте (null — с тех пор была в другом месте). */
-    private var inPlaceLight: Boolean? = null
     /** Режим, чьё положение подтверждено эталоном (старым способом) — следующая сверка запишет его в карту. */
     @Volatile private var pin: String? = null
     /** Возврат старым способом идёт для режима без положения на карте; совпадёт эталон — станет [pin]. */
     @Volatile private var pinCandidate: String? = null
-    private var lastExtendAt = -1_000_000L
-    private var prevQ: Feats? = null
+    /** Положение режима ждёт света, для которого у места есть кадры (сообщение — один раз). */
+    private var waitPin = false
 
     /**
-     * Пополнение карты видом при новом свете — всё сразу: включено наблюдение (сверка идёт только тогда); на последней
-     * узнанной сверке камера была на месте и с тех пор в другом месте не была; около цели нет кадров карты этого
-     * света (свет сменился — например, ИК); в кадре нет людей и животных (нейросеть 15 с не видела); две сверки
-     * подряд вид тот же. Не чаще раза в 20 мин.
+     * Цепочка «камера на месте»: последний кадр, на котором она была на месте (или кадр после него, не сдвинутый),
+     * его свет и когда. Обрывается, если картинка сдвинулась или камеру узнали в другом месте.
      */
-    private fun extend(map: PlaceMap, q: Feats, colorful: Boolean, goal: Pair<Float, Float>, now: Long) {
-        val prev = prevQ; prevQ = q
-        if (inPlaceLight == null || map.hasLight(colorful, goal.first, goal.second)) return
-        if (now < holdUntil || now - lastExtendAt < 20 * 60_000L) return
-        if (!host.viewQuiet(15.0) || prev == null) return
-        val xf = host.xfeat() ?: return
-        val h = xf.match(q, listOf(prev))[0]
-        if (h.n < 40 || abs(h.ox) > 0.01f || abs(h.oy) > 0.02f) return          // вид ещё меняется
-        lastExtendAt = now
+    private var chainQ: Feats? = null
+    private var chainLight = true
+    private var chainAt = 0L
+    private var lastLearnAt = -1_000_000L
+
+    private fun chainStart(q: Feats, colorful: Boolean, now: Long) { chainQ = q; chainLight = colorful; chainAt = now }
+
+    /** Продлить цепочку новым кадром: 0 — оборвана, 1 — цела, 2 — цела и картинка не сдвинулась (тот же свет). */
+    private fun chainStep(xf: XFeat, q: Feats, colorful: Boolean, now: Long): Int {
+        val cq = chainQ ?: return 0
+        if (colorful != chainLight) {
+            // свет переключился (подсветка, лампа): между двумя сверками — камера та же, если прошлая была в цепочке
+            if (now - chainAt > CHECK_MS * 5 / 2) { chainQ = null; return 0 }
+            chainStart(q, colorful, now)
+            Logger.i(TAG, "карта: свет сменился (${if (colorful) "цветная картинка" else "ИК"}), камера на месте")
+            return 1
+        }
+        val h = xf.match(q, listOf(cq))[0]
+        if (h.n >= 25) {
+            if (abs(h.ox) > 0.02f || abs(h.oy) > 0.04f) { chainQ = null; Logger.i(TAG, "карта: картинка сдвинулась — камеру трогали"); return 0 }
+            chainStart(q, colorful, now)
+            return if (h.n >= 40 && abs(h.ox) <= 0.01f && abs(h.oy) <= 0.02f) 2 else 1
+        }
+        // общих точек мало (кадр закрыт) — цепочка держится, но не дольше 10 мин
+        if (now - chainAt > 10 * 60_000L) { chainQ = null; return 0 }
+        return 1
+    }
+
+    /**
+     * Вид при новом свете: у цели нет кадров карты этого света, цепочка «на месте» цела, две сверки подряд картинка
+     * та же, в кадре нет людей и животных (нейросеть 15 с не видела) — записать кадр у цели. Не чаще раза в 2 мин.
+     */
+    private fun learnLight(c: Config, map: PlaceMap, xf: XFeat, q: Feats, colorful: Boolean, goal: Pair<Float, Float>, now: Long) {
+        val st = chainStep(xf, q, colorful, now)
+        if (st == 0) return
+        place = "на месте"
+        if (map.hasLight(colorful, goal.first, goal.second)) return
+        if (st < 2 || now < holdUntil || now - lastLearnAt < 2 * 60_000L) return
+        if (!host.viewQuiet(15.0)) { place = "на месте — вид для ${if (colorful) "дня" else "ночи"} запишу, когда в кадре никого"; return }
+        lastLearnAt = now
         host.savePlaceMap(map.withLearned(PlaceMap.Key(goal.first, goal.second, colorful, learned = true, feats = q)))
-        host.info("Карта: камера на месте, свет другой — запомнил её вид для ${if (colorful) "дня" else "ночи"}")
+        host.info("Карта: камера на месте, свет сменился — записал вид для ${if (colorful) "дня" else "ночи"}")
     }
 
     /** С какой сверки подряд горит ИК-подсветка (кадр без цвета); -1 — сейчас цветной. */
@@ -264,23 +327,24 @@ class PtzController(private val host: Host, threads: java.util.concurrent.Thread
     private val nightTried = HashMap<String, Long>()
 
     /**
-     * Ночная карта около положения режима — сама, один раз на комнату: ночных кадров у цели нет, дневные есть;
-     * включено наблюдение (сверка идёт только тогда) и автоповорот; ИК горит 2 мин; последняя сверка днём — камера
-     * на месте и с тех пор в другом месте её не видели (по картинке); в кадре 15 с никого. Обход ±[MAP_STEP] по
-     * повороту и ±0,5 по наклону (до 9 кадров, около 40 с), потом назад. true — ночной карты нет и ждём её (пополнение
-     * карты одним кадром пока не нужно).
+     * Ночная карта около положения режима — сама, один раз на комнату: камера на месте по ночному кадру у цели, а
+     * ночного обхода ещё не было, дневные кадры есть; включено наблюдение (сверка идёт только тогда) и автоповорот;
+     * ИК горит 2 мин; в кадре 15 с никого. Обход ±[MAP_STEP] по повороту и ±0,5 по наклону (до 9 кадров, около 40 с),
+     * потом назад.
      */
-    private fun nightMap(c: Config, map: PlaceMap, colorful: Boolean, goal: Pair<Float, Float>, now: Long): Boolean {
-        if (colorful || map.hasLight(false, goal.first, goal.second) || !map.keys.any { it.colorful }) return false
-        if (inPlaceLight != true) return false                    // днём камеру на месте не видели — где снимать, не знаем
-        nightTried[map.room]?.let { if (now - it < 60 * 60_000L) return false }
-        if (!c.ptzAuto || now < holdUntil || irSince < 0 || now - irSince < 2 * 60_000L) return true
-        if (!host.viewQuiet(15.0)) return true
+    private fun nightMap(c: Config, map: PlaceMap, colorful: Boolean, goal: Pair<Float, Float>, now: Long) {
+        if (colorful || !map.keys.any { it.colorful }) return
+        if (map.keys.any { !it.colorful && !it.learned && abs(PlaceMap.dPan(it.x, goal.first)) <= 0.15f && abs(it.y - goal.second) <= 0.3f }) return
+        nightTried[map.room]?.let { if (now - it < 60 * 60_000L) return }
+        if (!c.ptzAuto || now < holdUntil || irSince < 0 || now - irSince < 2 * 60_000L) return
+        if (!host.viewQuiet(15.0)) { place = "на месте — ночную карту сниму, когда в кадре никого"; return }
         nightTried[map.room] = now
-        val xf = host.xfeat() ?: return false
+        val xf = host.xfeat() ?: return
         val o = onvif(c)
         val t0 = monoMs()
         var start: Pair<Float, Float>? = null
+        place = "снимаю ночную карту…"
+        host.info("Карта: снимаю ночные виды около положения камеры (около 40 с)")
         try {
             busy = true; host.setFastFrames(true)
             val s = read(c) ?: throw IllegalStateException("камера не отвечает")
@@ -303,14 +367,15 @@ class PtzController(private val host: Host, threads: java.util.concurrent.Thread
             approach(o, s.first, s.second)
             host.savePlaceMap(PlaceMap(map.room, map.keys + keys, map.calib, map.targets))
             Logger.i(TAG, "ночная карта: ${keys.size} кадров, ${sec(t0)}")
-            host.info("Карта: сняты ночные виды около положения камеры (${keys.size} кадров)")
+            host.info("Карта: ночные виды около положения камеры сняты (${keys.size} кадров, ${sec(t0)})")
         } catch (e: Exception) {
             Logger.w(TAG, "ночная карта: ${e.message}")
+            host.info("Карта: ночные виды снять не получилось — ${e.message}; попробую через час")
             start?.let { s -> runCatching { approach(o, s.first, s.second) } }
         }
         busy = false; host.setFastFrames(false)
-        lastCheckAt = monoMs(); prevQ = null
-        return true
+        place = "на месте"
+        lastCheckAt = monoMs(); chainQ = null
     }
 
     /** Режим или комната сменились (или запуск): сразу в положение. Не поменялись — не трогаем. */
@@ -327,7 +392,7 @@ class PtzController(private val host: Host, threads: java.util.concurrent.Thread
      * Tapo — сместиться: те же числа, другой вид). Прежнее «вид совпадал здесь» больше не верно — следующая
      * сверка картинки решит заново.
      */
-    fun onStreamGap() = exec.execute { goodPos = null; lastFix = null; away = null; lastCheckAt = -1_000_000L }
+    fun onStreamGap() = exec.execute { goodPos = null; lastFix = null; away = null; chainQ = null; lastCheckAt = -1_000_000L }
 
     /** Вид не совпадает с комнатой, хотя положение то же — камеру переставили: ищем. */
     fun onViewShifted() = exec.execute {
@@ -518,7 +583,14 @@ class PtzController(private val host: Host, threads: java.util.concurrent.Thread
             var steps = 0
             var p0: Pair<Float, Float>? = null
             // не вышло — назад, откуда начали: в чужом месте камеру не оставляем
-            fun back() { p0?.let { s -> if (moved) runCatching { approach(o, s.first, s.second) } } }
+            fun back() = p0?.let { s -> if (moved) runCatching { approach(o, s.first, s.second) } }
+            // вернулась туда, откуда начала: «камера повёрнута» не сообщаем, анализ не сбрасываем
+            fun failed(@Suppress("UNUSED_PARAMETER") u: Any?, why: String): String {
+                finish(null, false, false)
+                place = "не смог вернуть — поверните камеру сами"
+                host.info("📷 Не смог вернуть камеру: $why")
+                return why
+            }
             var prevDist = Float.MAX_VALUE
             before = null; bigMove = false; cmdAt = monoMs()
             repeat(16) {
@@ -533,25 +605,21 @@ class PtzController(private val host: Host, threads: java.util.concurrent.Thread
                 if (fix == null) {
                     otherRoom(o, xf, q, p, c, t0)?.let { return it }
                     // вид не узнан — по кругу не ищем
-                    back()
-                    finish(null, moved, false)
-                    return "по карте место не узнано — камера оставлена, где была"
+                    return failed(back(), "по карте место не узнано — камера оставлена, где была")
                 }
                 // нет кадров карты этого света у цели (ночь при дневной карте) — наклон по картинке неточен, доводим поворот
                 val sameLight = map.hasLight(fr.colorful, goal.first, goal.second)
                 val dx = PlaceMap.dPan(goal.first, fix.x); val dy = if (sameLight) goal.second - fix.y else 0f
                 if (abs(dx) < IN_X && abs(dy) < IN_Y) {
-                    if (sameLight) inPlaceLight = fr.colorful
-                    away = null; lostFix = null
+                    if (sameLight) chainStart(q, fr.colorful, monoMs())
+                    away = null; lostFix = null; place = "на месте"
                     finish(t.copy(x = p.first, y = p.second), moved, false)
                     return if (moved) "камера в положении режима — по карте (${sec(t0)})" else "камера на месте"
                 }
                 // поворот должен приближать картинку к цели; нет (упор, люфт) или шагов много — стоп, без подёргиваний
                 val dist = abs(dx) + abs(dy) / 4
                 if (steps >= MAX_STEPS || dist > prevDist * 0.7f) {
-                    back()
-                    finish(null, moved, false)
-                    return "по карте камера не доходит до положения режима (осталось %.3f / %.2f)".format(dx, dy)
+                    return failed(back(), "по карте камера не доходит до положения режима (осталось %.3f / %.2f) — оставлена, где была".format(dx, dy))
                 }
                 prevDist = dist; steps++
                 // к цели от нынешнего положения (команда камере — в её координатах); за краем хода — с другой стороны круга
@@ -559,9 +627,7 @@ class PtzController(private val host: Host, threads: java.util.concurrent.Thread
                 if (gx > 1f) gx -= PlaceMap.TURN else if (gx < -1f) gx += PlaceMap.TURN
                 goTo(o, gx.coerceIn(-1f, 1f), (p.second + dy).coerceIn(-1f, 1f)); moved = true
             }
-            back()
-            finish(null, moved, false)
-            return "по карте положение не найдено"
+            return failed(back(), "по карте положение не найдено — камера оставлена, где была")
         } catch (e: Unreliable) {
             Logger.w(TAG, "карта: ${e.message}")
             finish(null, moved, false)
@@ -579,7 +645,7 @@ class PtzController(private val host: Host, threads: java.util.concurrent.Thread
             val m = host.placeMaps()[room] ?: continue
             val f = m.locate(xf, q)?.takeIf { it.sure } ?: continue
             Logger.i(TAG, "карта: вид узнан на карте комнаты «$room»")
-            lastFix = null; away = null; inPlaceLight = null
+            lastFix = null; away = null; chainQ = null
             val g = m.targets[c.mode.name]?.takeIf { it.stamp == stamp(v) }
             if (g == null) {
                 finish(v.copy(x = p.first, y = p.second), false, true, room)
@@ -640,7 +706,8 @@ class PtzController(private val host: Host, threads: java.util.concurrent.Thread
             val st = host.target()?.let { stamp(it) } ?: 0
             val map = PlaceMap(c.roomName, keys, calib, mapOf(c.mode.name to PlaceMap.Target(start0.first, start0.second, st)))
             host.savePlaceMap(map)
-            lastFix = start0; away = null; lostFix = null; inPlaceLight = colorful
+            lastFix = start0; away = null; lostFix = null; chainQ = null; place = "на месте"
+            host.info("Карта комнаты «${c.roomName}» для ${if (colorful) "дня" else "ночи"} снята: ${keys.size} кадров за ${sec(t0)}")
             Logger.i(TAG, "карта: ${keys.size} кадров, ${if (colorful) "день" else "ночь"}, ширина кадра %.3f, наклон %s, ${sec(t0)}".format(
                 calib.panPerWidth, calib.rowY.indices.joinToString { "%.2f→%.2f".format(calib.rowY[it], calib.rowF[it]) }))
             "$remembered. Карта комнаты для ${if (colorful) "дня" else "ночи"} снята за ${sec(t0)}"

@@ -314,6 +314,14 @@ class MainWindow(private val appUi: AppUi) : JFrame("Видеоняня") {
         val sep = "&nbsp;&nbsp;·&nbsp;&nbsp;"
         val line1 = buildString {
             if (!st.connected) append("<font color='#8A90A0'>${esc(st.stream)}</font>")
+            // карта комнаты: ☀ — виды для цветной картинки, ☾ — для ИК (серые — нет); где камера по картинке
+            engine.ptz.takeIf { it.available == true }?.let { ptz ->
+                val l = ptz.lights
+                append(sep)
+                if (l == null) append("карты нет")
+                else append("<font color='${if (l.first) "#FFCC00" else "#8A90A0"}'>☀</font><font color='${if (l.second) "#FFCC00" else "#8A90A0"}'>☾</font>")
+                ptz.place.takeIf { it.isNotEmpty() }?.let { append(" ").append(esc(it)) }
+            }
             if (!cfg.monitorOn) append(sep).append("<font color='#FFCC00'>⏸ Пауза</font>")
             else if (cfg.mode == Mode.SAFE) {
                 if (cfg.danger.count() == 0) append(sep).append("<font color='#FF8080'>опасные зоны не отмечены — кнопка «Зоны»</font>")
