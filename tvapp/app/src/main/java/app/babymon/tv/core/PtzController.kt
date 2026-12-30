@@ -143,11 +143,10 @@ class PtzController(private val host: Host, threads: java.util.concurrent.Thread
             maybeLearn(t, thumb, colorful, now)
             return
         }
-        // камеру повернули (или вид с запуска ни разу не совпал): вернуть, когда постоит и в кадре никого
+        // камеру повернули (или вид с запуска ни разу не совпал): вернуть, когда постоит (люди в кадре не мешают)
         if (!c.ptzAuto || now < holdUntil) return
         if (now - lastChangeAt < (c.ptzReturnSec * 1000).toLong()) return
         if (same(lost, p)) return
-        if (!host.viewQuiet(10.0)) return
         Logger.i(TAG, "вид не совпадает с эталоном (совпадение %.2f, поправка %.3f / %.3f)".format(m.score, m.panFix, m.tiltFixAt(p.second)))
         Logger.i(TAG, "итог: " + align(c, t, "вид не совпадает — камеру повернули"))
     }
@@ -180,7 +179,6 @@ class PtzController(private val host: Host, threads: java.util.concurrent.Thread
         if (!c.ptzAuto || now < holdUntil) return
         if (now - lastChangeAt < (c.ptzReturnSec * 1000).toLong()) return
         if (same(lost, p)) return
-        if (!host.viewQuiet(10.0)) return
         Logger.i(TAG, "по карте камера не на месте: " + (fix?.let { "смотрит (%.3f, %.2f), нужно %s".format(it.x, it.y, g?.let { "(%.3f, %.2f)".format(it.first, it.second) } ?: "—") } ?: "вид не узнан"))
         Logger.i(TAG, "итог: " + align(c, t, "вид не совпадает — камеру повернули"))
     }
