@@ -10,6 +10,8 @@ import app.babymon.tv.core.Monitor
 import app.babymon.tv.core.PtzController
 import app.babymon.tv.core.RoomRecognizer
 import app.babymon.tv.core.ViewAlign
+import app.babymon.tv.core.XFeat
+import app.babymon.tv.core.PlaceMap
 import app.babymon.tv.core.monoMs
 import java.awt.image.BufferedImage
 import java.io.File
@@ -353,8 +355,20 @@ class Engine(private val app: AppState) : Monitor.Listener, PtzController.Host {
         camera?.analysisIntervalMs = frameIntervalMs()
         if (fast) main.execute { guard { ensureCamera() } }
     }
-    override fun map(colorful: Boolean) = app.maps.get(colorful)
-    override fun saveMap(colorful: Boolean, map: app.babymon.tv.core.ViewMap) = app.maps.save(colorful, map)
+    override fun placeMap(room: String) = app.maps.get(room)
+    override fun placeMaps() = app.maps.all()
+    override fun savePlaceMap(map: PlaceMap) = app.maps.save(map.room, map)
+    override fun currentGray(): Pair<ByteArray, Boolean>? = monitor?.lastSnapshot?.let { XFeat.gray(it.rgba, it.w, it.h) to ViewAlign.colorful(it.rgba) }
+    /** Особые точки (XFeat) для сверки положения камеры по карте — загружаются при первой сверке. */
+    @Volatile private var xf: XFeat? = null
+    @Volatile private var xfFailed = false
+    @Synchronized override fun xfeat(): XFeat? {
+        if (xf == null && !xfFailed) xf = runCatching {
+            fun res(n: String) = Engine::class.java.getResourceAsStream("/$n")!!.use { it.readBytes() }
+            XFeat(res(XFeat.MODEL), res(XFeat.MATCHER))
+        }.onFailure { xfFailed = true; Logger.e(TAG, "XFeat не загрузилась — положение камеры по уменьшенным картинкам", it) }.getOrNull()
+        return xf
+    }
 
     /**
      * «Камера стоит правильно» (кадр снят перед обходом карты): вид — единственный эталон этого света, координаты —

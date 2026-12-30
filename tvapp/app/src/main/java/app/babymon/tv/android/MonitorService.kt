@@ -187,6 +187,9 @@ class MonitorService : Service(), Monitor.Listener, PtzController.Host {
         // при следующем запуске создались бы заново — освобождаем. Закрываем после текущего распознавания.
         val y = yolo; yolo = null
         yoloExec.execute { runCatching { y?.close() } }
+        // сверку по карте прерываем (shutdown выше); сеть закрываем, когда текущий кадр точно досчитан
+        val x = xf; xf = null
+        if (x != null) Thread { runCatching { Thread.sleep(5000); x.close() } }.start()
         yoloExec.shutdown(); analysis.shutdown()
         wakeLock?.let { if (it.isHeld) it.release() }
         wifiLock?.let { if (it.isHeld) it.release() }
@@ -413,8 +416,22 @@ class MonitorService : Service(), Monitor.Listener, PtzController.Host {
         gl?.minIntervalMs = if (fast) 100L else (1000 / cfg.analysisFps).toLong()
         if (fast) main.post { ensureCamera() } else { hiddenAt = SystemClock.elapsedRealtime(); main.postDelayed({ ensureCamera() }, HIDE_GRACE_MS + 500) }
     }
-    override fun map(colorful: Boolean) = BabymonApp.of(this).maps.get(colorful)
-    override fun saveMap(colorful: Boolean, map: app.babymon.tv.core.ViewMap) = BabymonApp.of(this).maps.save(colorful, map)
+    override fun placeMap(room: String) = BabymonApp.of(this).maps.get(room)
+    override fun placeMaps() = BabymonApp.of(this).maps.all()
+    override fun savePlaceMap(map: app.babymon.tv.core.PlaceMap) = BabymonApp.of(this).maps.save(map.room, map)
+    override fun currentGray(): Pair<ByteArray, Boolean>? = monitor?.lastSnapshot?.let {
+        app.babymon.tv.core.XFeat.gray(it.rgba, it.w, it.h) to app.babymon.tv.core.ViewAlign.colorful(it.rgba)
+    }
+    /** Особые точки (XFeat) для сверки положения камеры по карте — загружаются при первой сверке, ≈ 10 МБ. */
+    @Volatile private var xf: app.babymon.tv.core.XFeat? = null
+    @Volatile private var xfFailed = false
+    @Synchronized override fun xfeat(): app.babymon.tv.core.XFeat? {
+        if (xf == null && !xfFailed) xf = runCatching {
+            app.babymon.tv.core.XFeat(assets.open(app.babymon.tv.core.XFeat.MODEL).use { it.readBytes() },
+                assets.open(app.babymon.tv.core.XFeat.MATCHER).use { it.readBytes() })
+        }.onFailure { xfFailed = true; Log.e(TAG, "XFeat не загрузилась — положение камеры по уменьшенным картинкам", it) }.getOrNull()
+        return xf
+    }
     override fun info(msg: String) { Log.i(PtzController.TAG, msg); status.lastInfo = msg }
 
     /** Уменьшенный вид с камеры сейчас — эталон положения (сохраняется с зонами). */

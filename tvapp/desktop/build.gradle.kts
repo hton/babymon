@@ -7,8 +7,8 @@ plugins {
 }
 
 /** Версия приложения для Mac (номер сборки растёт с каждой выпущенной версией — для синхронизации настроек). */
-val appVersion = "0.9.19"
-val appBuild = 20
+val appVersion = "0.9.20"
+val appBuild = 21
 
 kotlin { jvmToolchain(17) }
 
@@ -43,10 +43,13 @@ val genRes = tasks.register("genRes") {
     val out = layout.buildDirectory.dir("generated/res")
     inputs.property("v", "$appVersion/$appBuild")
     inputs.file("../app/src/main/assets/yolo26n-416.onnx")
+    inputs.file("../app/src/main/assets/xfeat-320.onnx")
+    inputs.file("../app/src/main/assets/xfeat-match.onnx")
     outputs.dir(out)
     doLast {
         val d = out.get().asFile; d.mkdirs()
         file("../app/src/main/assets/yolo26n-416.onnx").copyTo(d.resolve("yolo26n-416.onnx"), overwrite = true)
+        for (m in listOf("xfeat-320.onnx", "xfeat-match.onnx")) file("../app/src/main/assets/$m").copyTo(d.resolve(m), overwrite = true)
         d.resolve("version.properties").writeText("version=$appVersion\nbuild=$appBuild\n")
     }
 }

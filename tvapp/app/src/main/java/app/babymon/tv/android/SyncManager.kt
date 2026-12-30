@@ -85,7 +85,7 @@ class SyncManager(private val app: BabymonApp) {
         PtzLeader.myId = myId; PtzLeader.myKind = Platform.pick("tv", "phone"); PtzLeader.started()
         loadPeers()
         // карту сняли здесь — новая метка в документе, соседи заберут саму карту запросом /map
-        app.maps.onLocalChange = { colorful, id -> exec.execute { saveDoc(MapSync.stamp(doc, colorful, id, System.currentTimeMillis())); markChanged(); syncAll() } }
+        app.maps.onLocalChange = { room, id -> exec.execute { saveDoc(MapSync.stamp(doc, room, id, System.currentTimeMillis())); markChanged(); syncAll() } }
         if (peers.isEmpty()) startupSynced = true
         exec.execute {
             runCatching { snapshot() }.onFailure { Log.e(TAG, "snapshot", it) }
@@ -245,13 +245,13 @@ class SyncManager(private val app: BabymonApp) {
     /** Забрать у соседа карты, метки которых в документе новее наших (у старых версий /map нет — просто не заберём). */
     private fun fetchMaps(p: Peer) {
         val host = p.host ?: return
-        for ((colorful, id) in MapSync.missing(doc, app.maps)) runCatching {
+        for ((room, id) in MapSync.missing(doc, app.maps)) runCatching {
             val body = Base64.getEncoder().encodeToString(SyncCrypto.encrypt(p.secret, id.toByteArray()))
             val req = Request.Builder().url(url(host, p.port, "/map")).header("X-Peer", myId)
                 .post(body.toRequestBody("text/plain".toMediaType())).build()
             val text = mapHttp.newCall(req).execute().use { r -> if (r.code == 404) return@runCatching; check(r.isSuccessful) { "HTTP ${r.code}" }; r.body!!.string() }
             val blob = SyncCrypto.decrypt(p.secret, Base64.getDecoder().decode(text.trim())) ?: error("не расшифровано")
-            if (app.maps.putSynced(colorful, id, blob)) Log.i(TAG, "получена карта для ${if (colorful) "дня" else "ночи"} от «${p.name}»")
+            if (app.maps.putSynced(room, id, blob)) Log.i(TAG, "получена карта комнаты «$room» от «${p.name}»")
         }.onFailure { Log.w(TAG, "карта от «${p.name}»: ${it.message}") }
     }
     private val mapHttp by lazy { http.newBuilder().readTimeout(20, TimeUnit.SECONDS).build() }
