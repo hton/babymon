@@ -458,6 +458,7 @@ class MainActivity : Activity() {
                 append(sep); icon(StatusIcons.bell(m?.alerts ?: 0), px)
                 if (last != null) append(" последнее $last")
                 st?.cameraNotice?.takeIf { it.isNotEmpty() }?.let { append("\n").append(it) }
+                st?.privacyNotice?.takeIf { it.isNotEmpty() && st.cameraNotice.isEmpty() }?.let { append("\n").append(it) }
                 st?.roomNotice?.takeIf { it.isNotEmpty() }?.let { append("\n").append(it) }
             }
             // камера в незнакомом месте — один раз спрашиваем, где она (если экран открыт и диалогов нет)

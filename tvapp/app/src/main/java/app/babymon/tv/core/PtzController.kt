@@ -36,6 +36,8 @@ class PtzController(private val host: Host, threads: java.util.concurrent.Thread
         fun ptzLeader(): Boolean = PtzLeader.isLeader(cfg().cameraHost)
         /** Сколько ещё после запуска слушаем, кто в сети главный (до этого сами не поворачиваем). */
         fun ptzStartupLeftMs(): Long = PtzLeader.startupLeftMs()
+        /** Камера включила / выключила режим Privacy (объектив закрыт, вместо видео — чёрный кадр с надписью). */
+        fun onPrivacy(on: Boolean) {}
         /** Особые точки кадров (XFeat); null — модели нет: тогда по-старому, по уменьшенным картинкам. */
         fun xfeat(): XFeat? = null
         /** Карта места камеры в комнате (null — не снята). */
@@ -96,6 +98,17 @@ class PtzController(private val host: Host, threads: java.util.concurrent.Thread
     fun tick() = exec.execute {
         val c = host.cfg()
         if (c.cameraUser.isEmpty()) return@execute
+        // режим Privacy: объектив закрыт — камеру не поворачиваем и карту не трогаем (два опроса подряд — не мигание ИК)
+        val pv = host.currentGray()?.first?.let { isPrivacy(it) } == true
+        privacyHits = if (pv) privacyHits + 1 else 0
+        val on = if (privacy) pv else privacyHits >= 2
+        if (on != privacy) {
+            privacy = on
+            Logger.i(TAG, if (on) "камера в режиме Privacy — не поворачиваю" else "режим Privacy выключен")
+            if (!on) { lastCheckAt = -1_000_000L; lastFix = null; away = null; chainQ = null }
+            host.onPrivacy(on)
+        }
+        if (privacy) { place = "Privacy — камера закрыта"; return@execute }
         val p = read(c) ?: return@execute
         val now = monoMs()
         val bm = byMap(c)
@@ -254,6 +267,10 @@ class PtzController(private val host: Host, threads: java.util.concurrent.Thread
     /** Метка сохранённого положения режима: первые эталоны дня и ночи (сохранили зоны или нажали кнопку — другая). */
     private fun stamp(t: CamView): Int = (t.refs(true).firstOrNull()?.contentHashCode() ?: 0) * 31 + (t.refs(false).firstOrNull()?.contentHashCode() ?: 0)
 
+    /** Камера в режиме Privacy (по картинке). */
+    @Volatile var privacy = false; private set
+    private var privacyHits = 0
+
     /** Где камера по картинке — для строки состояния («на месте», «повёрнута — верну через 12 с»…); пусто — не следим. */
     @Volatile var place = ""
     /** Карта комнаты: есть ли виды для цветной картинки и для ИК около положения режима; null — карты нет. */
@@ -408,6 +425,7 @@ class PtzController(private val host: Host, threads: java.util.concurrent.Thread
         val c = host.cfg(); val t = host.target()
         val r = when {
             c.cameraUser.isEmpty() -> "камера не настроена"
+            privacy -> "включён режим Privacy — камера закрыта, поворачивать не буду"
             t == null -> "для режима «${c.mode.title}» положение ещё не сохранено: поверните камеру и сохраните зоны"
             read(c) == null -> "камера не отвечает на команды поворота"
             else -> { lastSearchAt = -1_000_000L; lost = null; lostFix = null; align(c, t, "по кнопке", force = true) }
@@ -418,6 +436,7 @@ class PtzController(private val host: Host, threads: java.util.concurrent.Thread
     private fun request(why: String, search: Boolean = false, auto: Boolean = false): Unit = exec.execute {
         val c = host.cfg()
         if (!c.ptzAuto || c.cameraUser.isEmpty()) return@execute
+        if (privacy) { Logger.i(TAG, "$why — камера в режиме Privacy, не поворачиваю"); return@execute }
         // только запустились: сначала услышим, кто в сети главный, потом решим (поворот не теряем)
         val wait = host.ptzStartupLeftMs()
         if (wait > 0) { host.runOnMain(wait + 500) { request(why, search, auto) }; return@execute }
@@ -962,6 +981,19 @@ class PtzController(private val host: Host, threads: java.util.concurrent.Thread
         const val AWAY_Y = 0.08f
         /** То же, когда у цели нет кадров карты этого света (ночь при дневной карте): только поворот, с запасом. */
         const val AWAY_X_WEAK = 0.05f
+
+        /**
+         * Кадр режима Privacy: почти весь чёрный (только надпись посередине, даже строки даты нет). Ночная картинка с
+         * ИК такой не бывает — на ней комната и дата сверху.
+         */
+        fun isPrivacy(gray: ByteArray): Boolean {
+            var bright = 0
+            for (b in gray) if ((b.toInt() and 0xff) > 24) bright++
+            if (bright > gray.size / 33) return false
+            // верхняя полоса (дата и время камеры) — тёмная
+            for (i in 0 until XFeat.GW * 16) if ((gray[i].toInt() and 0xff) > 60) return false
+            return true
+        }
         /** Возврат по карте: не больше шагов доворота (каждый должен приближать к цели). */
         const val MAX_STEPS = 4
         /** Сверка картинки с эталоном (при включённом наблюдении). */

@@ -54,6 +54,8 @@ class Engine(private val app: AppState) : Monitor.Listener, PtzController.Host {
         @Volatile var roomNotice = ""
         @Volatile var newPlaceId = 0
         @Volatile var cameraNotice = ""
+        /** Камера в режиме Privacy: текст для главного окна; пусто — нет. */
+        @Volatile var privacyNotice = ""
         @Volatile var sound = ""
     }
 
@@ -385,6 +387,14 @@ class Engine(private val app: AppState) : Monitor.Listener, PtzController.Host {
         return "Запомнил вид камеры для ${if (colorful) "дня" else "ночи"} в комнате «$room»"
     }
     override fun info(msg: String) { Logger.i(PtzController.TAG, msg); status.lastInfo = msg }
+
+    override fun onPrivacy(on: Boolean) {
+        val time = SimpleDateFormat("HH:mm", Locale.getDefault()).format(Date())
+        status.privacyNotice = if (on) "⚠ Камера в режиме Privacy с $time — малыша не видно" else ""
+        if (!cfg.monitorOn) return
+        if (on) notifyUser("⚠️ Камера включила режим Privacy ($time): объектив закрыт, малыша не видно. Наблюдение не ведётся, пока его не выключат.", urgent = true)
+        else notifyUser("✅ Режим Privacy выключен — наблюдение продолжается.")
+    }
     override fun runOnMain(delayMs: Long, r: () -> Unit) { runCatching { main.schedule({ guard(r) }, delayMs, TimeUnit.MILLISECONDS) } }
 
     override fun currentThumb(): Pair<ByteArray, Boolean>? = monitor?.lastSnapshot?.let { ViewAlign.thumb(it.rgba, it.w, it.h) to ViewAlign.colorful(it.rgba) }

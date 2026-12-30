@@ -336,7 +336,7 @@ class MainWindow(private val appUi: AppUi) : JFrame("Видеоняня") {
         bellIcon.count = m?.alerts ?: 0
         bellLbl.text = if (last != null) "последнее $last" else ""
         bellLbl.toolTipText = "Уведомлений: ${m?.alerts ?: 0}"; bellLbl.repaint(); camLbl.repaint()
-        val extra = listOfNotNull(st.cameraNotice.takeIf { it.isNotEmpty() }, st.roomNotice.takeIf { it.isNotEmpty() },
+        val extra = listOfNotNull(st.cameraNotice.takeIf { it.isNotEmpty() }, st.privacyNotice.takeIf { it.isNotEmpty() && st.cameraNotice.isEmpty() }, st.roomNotice.takeIf { it.isNotEmpty() },
             infoText.takeIf { System.currentTimeMillis() < infoUntil }).joinToString("<br>") { esc(plain(it)) }
         status.text = "<html>&nbsp;" + line1.removePrefix(sep) + "</html>"
         extraLbl.text = if (extra.isNotEmpty()) "<html><font color='#FFD080'>$extra</font></html>" else ""
