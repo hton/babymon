@@ -9,8 +9,8 @@ android {
     defaultConfig {
         minSdk = 28          // Mi Box 4 — Android 9
         targetSdk = 34
-        versionCode = 41
-        versionName = "0.8.31"
+        versionCode = 42
+        versionName = "0.8.32"
         ndk { abiFilters += listOf("armeabi-v7a", "arm64-v8a") }  // Mi Box 4 — 32-битный ARM; arm64 — эмулятор на Mac
     }
 

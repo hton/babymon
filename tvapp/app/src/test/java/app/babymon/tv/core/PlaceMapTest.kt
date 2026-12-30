@@ -31,7 +31,7 @@ class PlaceMapTest {
 
     @Test fun encodeDecodeAndStore() {
         val m = PlaceMap("Спальня", listOf(PlaceMap.Key(0.1f, -0.5f, true, false, feats(1)), PlaceMap.Key(0.35f, -0.5f, false, true, feats(2))),
-            PlaceMap.Calib(-0.43f, floatArrayOf(0f, -0.5f), floatArrayOf(0f, -0.5f)), mapOf("SLEEP" to PlaceMap.Target(0.1f, -0.5f, 0.12f, -0.48f)))
+            PlaceMap.Calib(-0.43f, floatArrayOf(0f, -0.5f), floatArrayOf(0f, -0.5f)), mapOf("SLEEP" to PlaceMap.Target(0.1f, -0.5f, 12345)))
         val d = PlaceMap.decode(m.encode())!!
         assertEquals("Спальня", d.room)
         assertEquals(2, d.keys.size)
@@ -40,7 +40,7 @@ class PlaceMapTest {
         // описания после сжатия до байта почти те же
         var dot = 0f; for (c in 0 until 64) dot += m.keys[1].feats.desc[c] * d.keys[1].feats.desc[c]
         assertTrue(dot > 0.99f)
-        assertEquals(PlaceMap.Target(0.1f, -0.5f, 0.12f, -0.48f), d.targets["SLEEP"])
+        assertEquals(PlaceMap.Target(0.1f, -0.5f, 12345), d.targets["SLEEP"])
         assertEquals(m.id, d.id)
         assertNull(PlaceMap.decode(byteArrayOf(1, 2, 3)))
 

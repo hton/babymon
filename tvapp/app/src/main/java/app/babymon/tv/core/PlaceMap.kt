@@ -28,10 +28,10 @@ class PlaceMap(val room: String, val keys: List<Key>, val calib: Calib, val targ
     class Key(val x: Float, val y: Float, val colorful: Boolean, val learned: Boolean, val feats: Feats)
 
     /**
-     * Цель режима на карте: (x, y) — по карте; (sx, sy) — сохранённое положение режима (координаты камеры),
-     * для которого цель считали: положение сохранили заново — цель пересчитать.
+     * Положение режима на карте (x, y) — по картинке; [stamp] — метка сохранённого положения (эталоны вида): зоны
+     * сохранили заново — метка другая, положение запишется по картинке на следующей сверке.
      */
-    data class Target(val x: Float, val y: Float, val sx: Float, val sy: Float)
+    data class Target(val x: Float, val y: Float, val stamp: Int)
 
     /**
      * Масштаб: [panPerWidth] — поворот на ширину кадра (у Tapo отрицательный: при росте поворота вид уходит влево);
@@ -68,7 +68,7 @@ class PlaceMap(val room: String, val keys: List<Key>, val calib: Calib, val targ
 
     /**
      * Где вид [q] на карте. [near] — искать только около этого места (сверка «на месте ли камера»: несколько кадров
-     * карты вместо всех). [colorful] — свет кадра: виды, добавленные для другого света, не берём (их место — своё).
+     * карты вместо всех).
      */
     fun locate(xf: XFeat, q: Feats, near: Pair<Float, Float>? = null): Fix? {
         val cand = if (near == null) keys else keys.filter { abs(dPan(it.x, near.first)) <= NEAR_X && abs(it.y - near.second) <= NEAR_Y }
@@ -122,7 +122,7 @@ class PlaceMap(val room: String, val keys: List<Key>, val calib: Calib, val targ
                 o.write(d)
             }
             o.writeInt(targets.size)
-            for ((m, t) in targets) { o.writeUTF(m); o.writeFloat(t.x); o.writeFloat(t.y); o.writeFloat(t.sx); o.writeFloat(t.sy) }
+            for ((m, t) in targets) { o.writeUTF(m); o.writeFloat(t.x); o.writeFloat(t.y); o.writeInt(t.stamp) }
         }
         return b.toByteArray()
     }
@@ -144,7 +144,7 @@ class PlaceMap(val room: String, val keys: List<Key>, val calib: Calib, val targ
         /** Полный круг в единицах поворота (края −1 и +1 видят одно и то же место). */
         const val TURN = 2.16f
         private const val MAGIC = 0x424d5032      // "BMP2"
-        private const val VERSION = 1
+        private const val VERSION = 2
 
         fun dPan(a: Float, b: Float): Float { val d = a - b; return d - TURN * (d / TURN).roundToInt() }
 
@@ -175,7 +175,7 @@ class PlaceMap(val room: String, val keys: List<Key>, val calib: Calib, val targ
                 }
                 val nt = i.readInt()
                 require(nt in 0..50)
-                val targets = (0 until nt).associate { i.readUTF() to Target(i.readFloat(), i.readFloat(), i.readFloat(), i.readFloat()) }
+                val targets = (0 until nt).associate { i.readUTF() to Target(i.readFloat(), i.readFloat(), i.readInt()) }
                 PlaceMap(room, keys, Calib(ppw, ry, rf), targets)
             }
         }.getOrNull()
