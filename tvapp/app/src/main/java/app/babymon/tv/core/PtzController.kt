@@ -197,7 +197,8 @@ class PtzController(private val host: Host, threads: java.util.concurrent.Thread
             return
         }
         if (fix == null) { away = null; extend(map, q, colorful, goal, now); return }
-        if (abs(PlaceMap.dPan(fix.x, goal.first)) < IN_X && abs(fix.y - goal.second) < IN_Y) {
+        // на месте — с запасом на шум оценки и люфт (у упора наклон по картинке гуляет на ±0,03); доводка при возврате точнее
+        if (abs(PlaceMap.dPan(fix.x, goal.first)) < AWAY_X && abs(fix.y - goal.second) < AWAY_Y) {
             inPlaceLight = colorful; away = null; lostFix = null
             extend(map, q, colorful, goal, now)
             return
@@ -829,6 +830,9 @@ class PtzController(private val host: Host, threads: java.util.concurrent.Thread
         /** По карте камера на месте, если отличается от цели меньше (≈ 2 % ширины и 3 % высоты кадра). */
         const val IN_X = 0.01f
         const val IN_Y = 0.03f
+        /** Сверка: камеру повернули, только если отличие больше (≈ 5 % ширины, 7 % высоты кадра) — меньшее шум и люфт. */
+        const val AWAY_X = 0.02f
+        const val AWAY_Y = 0.08f
         /** Возврат по карте: не больше шагов доворота (каждый должен приближать к цели). */
         const val MAX_STEPS = 4
         /** Сверка картинки с эталоном (при включённом наблюдении). */
